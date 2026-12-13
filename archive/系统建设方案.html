@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>轨界哨兵 · 双光侵线预警平台建设方案</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:24px}body{margin:0;background:#f3f6f7;color:#203444;font:16px/1.85 'Microsoft YaHei UI','PingFang SC',sans-serif}a{color:#007367;text-decoration:none}a:hover{text-decoration:underline}main{max-width:1260px;margin:auto;display:grid;grid-template-columns:225px minmax(0,1fr);align-items:start}aside{position:sticky;top:0;padding:42px 22px;max-height:100vh;overflow:auto}aside b{font-size:21px;color:#122f40}small{font:12px Consolas,monospace;letter-spacing:1.4px;display:block;margin:5px 0 26px}nav a{display:block;color:#486170;font-size:14px;padding:7px 0}nav a:hover{color:#007367}nav span{font:13px Consolas;color:#769195;margin-right:14px}aside>a,button{display:block;text-align:center;padding:8px;border-radius:5px;font-size:14px;cursor:pointer}aside>a{background:#006c62;color:white;margin-top:26px}button{margin-top:10px;color:#365464;background:none;border:1px solid #bac9d1;width:100%;font:14px/1.6 'Microsoft YaHei',sans-serif}article{background:white;min-width:0;padding:0 6% 54px;border-inline:1px solid #e0e7ea}header{margin:0 -6.82%;background:#102d3e;color:white;padding:48px 6% 40px}header small{color:#75e1c8}h1,h2,h3{line-height:1.42;letter-spacing:-.02em}h1{font-size:clamp(29px,3vw,42px);margin:0 0 18px}header p{color:#d2e1e8}h2{font-size:25px;margin:0 0 16px;color:#142d3f}h2 span{color:#008478;font:20px Consolas;margin-right:14px}h3{font-size:18px;margin:26px 0 9px}section{padding:38px 0 18px;border-bottom:1px solid #dce5e9}p{margin:8px 0 16px}.rail{display:flex;margin:28px 0 2px}.rail div{flex:1;border-top:2px solid #48757a;padding:15px 0 0;position:relative}.rail div:before{content:'';position:absolute;top:-7px;left:0;border-radius:100%;border:2px solid #102d3e;background:#83ebd6;width:9px;height:9px}.rail em{display:block;color:#9bc0ce;font-size:13px;font-style:normal}.note{background:#ecf7f5;padding:14px 20px;border-left:3px solid #159481;font-size:15px;margin:20px 0}.warn{border-color:#d5983c;background:#fdf6e9}table{border-collapse:collapse;width:100%;font-size:14px;line-height:1.75;margin:14px 0 20px}th,td{text-align:left;vertical-align:top;padding:12px;border-bottom:1px solid #dae4e7}th{background:#edf2f4;font-weight:600}td:first-child{font-weight:600;color:#16394b;width:19%}td:nth-child(3){width:31%}code{font:14px/1.65 Consolas,'Microsoft YaHei',monospace;color:#0c665e;overflow-wrap:anywhere}ul,ol{padding-left:23px}li{padding:3px 0}li::marker{color:#007367;font-weight:600}.flow{background:#102d3e;padding:14px 24px;color:#e2edf3;font-size:15px}.flow p{margin:0;padding:12px 0;border-bottom:1px solid #315362}.flow p:last-child{border:0}.flow b{display:inline-block;color:#83ebd6;min-width:98px}footer{padding-top:24px;color:#586e78;font-size:14px}strong{color:#006c62}
+figure{margin:20px 0}figure img{width:100%;display:block;border-radius:6px}figcaption{margin-top:7px;font-size:13px;color:#516975}
+@media screen and (max-width:850px){main{display:block}aside{position:static;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 5%}nav,aside small,button{display:none}aside>a{margin:0;padding:6px 14px}article{padding:0 5% 30px}header{margin:0 -5.6%;padding:30px 5%}.rail{display:grid;grid-template-columns:1fr 1fr;gap:20px 8px}table,tbody,tr,td{display:block;width:auto!important}tr{border-bottom:1px solid #cedde3;padding:10px 0}td{border:0;padding:4px 0}td:first-child{color:#007367;font-size:16px}thead{display:none}td:nth-child(3){color:#556c7b}.flow b{display:block}h2{font-size:22px}}
+@media print{@page{size:A4;margin:16mm}body{font-size:10pt;background:white;color:#162b3c}main{display:block}aside{display:none}article{border:0;padding:0}header{margin:0;padding:0;color:#132c3d;background:white}header p,header small,.rail em,.flow,.flow b{color:#365464}.flow{background:#f4f6f7;padding:10px}table,code,.note,.flow{font-size:9pt}th,td{padding:6px}h1{font-size:21pt}h2{font-size:16pt}h3{font-size:12pt}h2,h3{break-after:avoid}section{padding:22px 0 10px}tr,.note,.rail,li{break-inside:avoid}thead{display:table-header-group}*{print-color-adjust:exact}}
+@media print{
+  @page{margin:14mm 14mm 16mm}body{line-height:1.6}section{padding:10px 0}h2{margin:5px 0 10px}h3{margin:14px 0 5px}table{margin:10px 0;line-height:1.5}td,th{padding:4px 6px}p{margin:5px 0 9px}.note{padding:10px 12px;margin:12px 0}.flow p{padding:7px 0}ol,ul{margin:4px 0}footer{padding-top:12px;font-size:9pt}.rail{margin:18px 0 0}.rail div{padding-top:9px}small{margin:0 0 12px}
+  #pages,#flow,#data,#test,#demo{break-before:page}#scope,#match,header{zoom:.92}#pages,#ops{zoom:.97}#flow,#architecture{zoom:.90}#data table,#demo{line-height:1.85}#data td{padding:7px}#demo li{padding:6px 0}
+  #scope .note{margin:9px 0;padding:8px 12px}.flow p{padding:5px 0}#architecture li,#flow li{padding:2px 0}
+}
+</style>
+<main>
+<aside><b>轨界哨兵</b><small>PRODUCT / 01</small>
+<nav>
+<a href="#scope"><span>01</span>建设目标</a><a href="#match"><span>02</span>参考功能对照</a><a href="#pages"><span>03</span>前端与工作台</a><a href="#ops"><span>04</span>管理系统</a><a href="#flow"><span>05</span>事件与权限</a><a href="#architecture"><span>06</span>后端架构</a><a href="#data"><span>07</span>数据与接口</a><a href="#test"><span>08</span>试验与验收</a><a href="#roadmap"><span>09</span>开发分工</a><a href="#demo"><span>10</span>本机演示</a>
+</nav>
+<a href="http://127.0.0.1:8765/" target="_blank" rel="noopener">打开本机原型 ↗</a><button onclick="window.print()">打印 / 保存 PDF</button></aside>
+<article>
+<header><small>RAIL WATCH　 /　系统设计　・　2026.12.12</small>
+<h1>轨界哨兵<br>双光侵线预警平台建设方案</h1>
+<p>收到一条告警，值班员需要立刻知道：哪个点位、哪条股道、什么时间、两路画面是否支持同一个判断，以及谁在跟进。整个平台围绕这条事件记录建设。</p>
+<div class="rail"><div>发现异常<em>双光感知盒</em></div><div>查看证据<em>值守大屏</em></div><div>人工复核<em>事件中心</em></div><div>派单跟进<em>任务工作台</em></div><div>归档复盘<em>评估与管理</em></div></div></header>
+<section id="scope"><h2><span>01</span>先确定系统服务谁</h2>
+<p>按当前项目申报书，把参考图中的低空监控场景换成<strong>车辆段和铁路专用线固定点位的异物侵线预警</strong>。借鉴登录入口、监测大屏、多路视频、历史回放与业务导航。截图未展示原系统后台，以下管理、数据和审批设计是针对本项目的建议。</p>
+<p><b>建议做一套平台，三个入口：</b>监控室看大屏，值班员和班长用工作台，运维与系统管理员用管理后台。共用账户、事件编号和证据，不做三个互不相通的演示网站。</p>
+<div class="note"><b>答辩主线：</b>点开待复核事件，将双路视频定位到同一帧；切换原始与数字调暗条件，解释三种方法的差异；领取任务、填写结论，再去日志查谁在何时做了什么。</div>
+<div class="note warn"><b>当前边界：</b>随附原型使用 VidLLVIP 街面录像与虚拟区域，仅演示离线复核流程。未接现场感知盒，无真实股道或在线设备。正式系统只向人工值守提供提示与证据，不直接控制列车、信号或道岔。</div>
+</section>
+<section id="match"><h2><span>02</span>参考截图中的功能怎么落地</h2>
+<table><thead><tr><th>参考图</th><th>轨界哨兵中的对应设计</th><th>当前原型 / 后续建设</th></tr></thead><tbody>
+<tr><td>登录、注册</td><td>统一账号入口，按角色和所属场站展示菜单。内部人员由管理员开户，外部申请需审批。预留组织码、扫码与统一身份认证。</td><td>已做首管初始化、登录、退出、角色开户。其他认证按需接入。</td></tr>
+<tr><td>启动加载</td><td>分别显示配置、点位、媒体与接口的加载结果。视频失败不阻塞事件查询，允许重试。</td><td>已做加载、异常提示与重试。设备自检待接入。</td></tr>
+<tr><td>态势感知</td><td>以线路带状图和场站平面图代替雷达。按线路 → 场站 → 股道 → 点位下钻，展示事件、盲区、离线和检修状态。</td><td>现有单一录像机位与虚拟防护区；真实线路图待测绘。</td></tr>
+<tr><td>两路 RGB、两路红外</td><td>双画面看同一机位；四宫格按两组真实机位排布。支持同步回看、放大、区域开关、冻结帧与截图取证。</td><td>已做一对录像同步回放、逐帧、全屏和区域开关。不复制一路假装四路。</td></tr>
+<tr><td>趋势、历史回放</td><td>信号趋势替换为区内亮度、三路告警时段；在线版增加丢帧、配对偏差、温度与磁盘余量。点击曲线定位证据。</td><td>已做亮度、告警时段、首告定位、片段与条件切换。无射频数据，不虚构频谱。</td></tr>
+<tr><td>部署决策</td><td>机位勘查、覆盖与盲区登记、测点核验、区域草稿、审批生效和历史版本回看。</td><td>可查看离线区域及试验参数；点位编辑与发布待建。</td></tr>
+<tr><td>任务筹划、辅助决策</td><td>值守排班、巡查计划、事件派单、复核清单、超时提醒和交班摘要。建议显示原因和缺失证据，操作需人工确认。</td><td>已做任务领取、分派、复核与留痕。排班及通知待建。</td></tr>
+<tr><td>身份与类别核验</td><td>对应人员、异物、遮挡、未知占用的分类与作业计划核验。授权记录只供核对，不自动消除事件。</td><td>已有人工复核结论。自动分类与计划匹配需另行验证。</td></tr>
+<tr><td>效能评估、模拟训练</td><td>以标注录像对比单光和双光；另设盲测、教员评分、错例复盘，训练事件不进正式统计。</td><td>已做两种条件、三种方法对比及原表下载。独立训练模式待建。</td></tr>
+</tbody></table></section>
+<section id="pages"><h2><span>03</span>前端按岗位安排页面</h2>
+<h3>监测大屏：值班员第一眼看哪里</h3>
+<p>正式版采用深色画布。顶部放场站选择、时钟、数据来源和未读事件数；左侧约三成放线路与点位，中间放双光实时画面，右侧按紧急度和时间排列事件。底部时间轴联动两路画面与证据状态。点位很少时收起线路图，把面积留给视频。</p>
+<p>点击告警先看回放，保留醒目的“返回实时”按钮。单路断流显示最后有效帧时间和缺失原因，不能用旧画面冒充直播。级别同时用文字和颜色表达。核心区、外围区与证据不足要能一眼区分。</p>
+<h3>工作台：每次操作都有结果</h3>
+<table><thead><tr><th>菜单</th><th>操作与信息</th><th>交付给下一环节</th></tr></thead><tbody>
+<tr><td>事件中心</td><td>按点位、时间、级别、类型、状态、负责人筛选；详情包含首告前后录像、区域快照、时源、模型与规则版本、处理时间线。</td><td>确认占用、判为误报、要求补证或发起现场核查。</td></tr>
+<tr><td>任务中心</td><td>按待领取、我的任务、逾期、待验收分栏；班长派单，现场人员回填文字、附件和时间，班长验收或退回。</td><td>关联工单编号、责任人、时限和处理回执。</td></tr>
+<tr><td>历史与证据</td><td>按事件号、日期或点位查找；原片只读、标注单独保存，提供逐帧、倍速、书签、受控导出。</td><td>双路片段、时间戳、区域版本、结论、日志及校验清单。</td></tr>
+<tr><td>评估与训练</td><td>管理试验批次、光照、距离和动作脚本。对照三种方法，点开漏报或误报回看原帧。训练时先隐藏答案，提交后展示差异。</td><td>试次明细、失败原因、复测清单和统计报告。</td></tr>
+<tr><td>消息与交班</td><td>站内通知、确认回执、重复消息合并；交班时列出未结事件、故障设备与未读通知，接班人签收。</td><td>可查的交班记录和下一班待办。</td></tr>
+</tbody></table></section>
+<section id="ops"><h2><span>04</span>管理后台需要管什么</h2>
+<p>正式管理端建议采用浅色表格、搜索、批量导入和详情抽屉。任何会改变现场行为的配置都要经过草稿、校验、审批、发布、回执和回滚，不能只显示一个“保存成功”。</p>
+<table><thead><tr><th>一级菜单</th><th>二级功能</th><th>关键验收点</th></tr></thead><tbody>
+<tr><td>组织与权限</td><td>单位、场站、班组、账号、角色、菜单、按钮、点位范围、密码重置、会话注销。</td><td>跨站请求被后端拒绝；停用后原会话失效。</td></tr>
+<tr><td>点位与资产</td><td>线路、股道、里程、感知盒、通道绑定、安装照片、设备台账、心跳、维护记录和检修窗口。</td><td>点位、感知盒与通道分开建档，换机保留历史。</td></tr>
+<tr><td>区域与标定</td><td>两路画区、测点、坐标系、校正文件、共视范围、误差带、盲区、验收签字、版本对比与回滚。</td><td>发布新版后，老事件仍能还原当时的区域。</td></tr>
+<tr><td>算法与规则</td><td>算法包、版本、适用点位、事件等级、重复合并、证据不足策略、试运行对照、发布记录。</td><td>未验收版本只跑对照；发布失败保留上个有效版本。</td></tr>
+<tr><td>任务与通知</td><td>班次、模板、时限、收件组、升级路径、消息渠道、发送重试、送达回执及交班规则。</td><td>发送、签收和结案是三件不同的事。</td></tr>
+<tr><td>数据与运维</td><td>录像保留期、证据锁定、容量告警、归档、脱敏导出、备份恢复、时钟与服务状态、接口重试队列。</td><td>未关闭事件证据不可自动清理；定期做恢复演练。</td></tr>
+<tr><td>审计与集成</td><td>登录、配置前后差异、工单流转、下载记录；第三方接口授权、调用记录、凭据轮换和对接测试。</td><td>按事件号可查全链路；凭据不出现在前端或业务日志。</td></tr>
+</tbody></table></section>
+<section id="flow"><h2><span>05</span>一条告警如何闭环</h2>
+<p><b>先拆开三个概念：</b>系统给出的是“外围预警 / 核心区告警 / 待复核”；人工判断的是“确认占用 / 误报 / 无法判断”；任务记录的是“谁负责、做到哪一步”。不能只用一个红绿灯表示三件事。</p>
+<ol>
+<li><b>建档。</b>边缘端生成来源编号，服务端按设备与来源编号去重，绑定发生时的点位、区域版本、两路时间戳和证据索引。重复上报只补充证据。</li>
+<li><b>签收。</b>值守员领取或由班长指派。两人同时领取时只允许一人成功，另一人看到最新负责人。</li>
+<li><b>分流。</b>明确误报需填写原因并入错例库；证据不足转补证，不能按正常结案；确认占用转现场核查，收到回执前保持未结。</li>
+<li><b>验收。</b>班长核对处理记录，必要时退回；验收后归档。重开追加记录，保留原结论和修改原因。</li>
+<li><b>复盘。</b>按原片质量、配准、区属、判定或人工处理归因。修改先在历史样本复测，再由负责人批准进入下一版本。</li>
+</ol>
+<div class="note"><b>原型只完成离线复核：</b>待领取 → 复核中 → 已复核。无法判断时进入待补证，补充说明后可再次复核。“已复核”不代表现场风险解除，也不改写试验真值。</div>
+<h3>正式版权限建议</h3>
+<p>值守员查看本班点位并领取任务；班长跨班组派单、验收、重开；运维员管理设备、提交区域草稿；试验员维护标注与独立试验批次；管理员负责账号和系统配置；审计员只查记录。管理员不默认拥有现场验收权。账号可兼任多角色，关键配置禁止本人提交并审批。</p>
+</section>
+<section id="architecture"><h2><span>06</span>后端怎样组织</h2>
+<p>比赛阶段保留现有 Python 采集和离线脚本，先用一个业务服务、一套数据库、一个媒体目录。现场视频解码与算法在独立进程运行，业务接口只传状态和证据索引。多点位上线前再按并发、带宽和录像容量决定是否拆服务。</p>
+<div class="flow"><p><b>设备层</b>可见光相机 + 热像相机 → 固定点位感知盒</p><p><b>边缘层</b>采集、时源记录、双路质量检查、区域版本、事件生成、本地证据缓存</p><p><b>接入层</b>设备身份校验 → 心跳 / 事件 / 配置回执；媒体走独立通道，断网按序补传</p><p><b>业务层</b>账户权限、点位配置、事件复核、任务通知、试验评估、证据与审计</p><p><b>数据层</b>关系库保存结构化记录；视频、图片和标定包保存为文件，数据库只存受控索引</p><p><b>应用层</b>监测大屏、值守工作台、管理后台；按需增加移动端通知与回执</p></div>
+<h3>两阶段选型</h3>
+<p><b>本机原型：</b>浏览器原生 HTML / CSS / JavaScript，FastAPI 提供接口，SQLite 保存账户、任务和审计，OpenCV 解码已存在的配对视频。无需另装前端开发服务器，不依赖云端。</p>
+<p><b>多点位版本：</b>前端可迁移到 Vue 3 + TypeScript，后台表格使用 Element Plus，趋势图使用 ECharts。保留 Python 业务服务，结构化数据迁移 PostgreSQL，原片放受控文件服务或对象存储。事件用 HTTPS 接收，WebSocket 推送列表变化，重连后用游标补拉；预览按延迟需求选局域网媒体网关。先测两路，再决定四路配置。</p>
+<h3>现有程序如何接入</h3>
+<ul><li><code>offline_validate.py</code> 已生成 <code>study.json / frames.csv / cases.csv / summary.csv</code>。原型按批次只读加载，并将同一片段的条件和方法并列，避免把六组对照算成六个现场事件。</li>
+<li><code>rail_demo.py</code> 的每次试验包含 <code>result.json</code>、逐帧表和可用通道的 AVI。下一步按试次目录导入，文件关闭且结果文件齐全后再入库。<code>runs/trials.csv</code> 中人工确认空白表示待标注，不能当作未越界。</li>
+<li>随后抽出不依赖 Tk 界面的采集进程，保留本机工具作独立对照。边缘端发送事件索引，服务端确认后再传证据。断网写本地队列，恢复后以原编号补传。试验、训练和正式数据使用独立统计口径。</li></ul>
+</section>
+<section id="data"><h2><span>07</span>数据库与接口约定</h2>
+<p>场站包含多个点位，一个点位可绑定多台设备及不同区域版本；一条事件关联多份证据、多次复核、多个任务和一条不可覆盖的操作时间线。试验批次、人工真值与评估结果独立保存。</p>
+<table><thead><tr><th>正式版数据组</th><th>至少保存的字段</th><th>约束</th></tr></thead><tbody>
+<tr><td>用户与角色</td><td>用户、角色、权限、场站范围、密码摘要、状态、会话失效时间。</td><td>服务端做角色和对象级校验。</td></tr>
+<tr><td>点位与区域</td><td>场站、股道、点位、设备序列号、通道、时源、心跳、区域版本、生效时间、审核人。</td><td>事件引用生效版本，不读当前默认值。</td></tr>
+<tr><td>事件与证据</td><td>事件号、来源编号、发生时间、接收时间、首告、级别、证据质量、规则版本、片段范围、校验值。</td><td>来源编号联合设备唯一；时刻带时区，帧序号从零开始。</td></tr>
+<tr><td>任务与审计</td><td>事件号、负责人、状态、截止时间、版本号、复核结论、理由、回执、操作者、变更前后值。</td><td>状态流转与日志同一事务，冲突返回 409。</td></tr>
+<tr><td>试验与真值</td><td>批次、试次、数据来源、条件、方法、人工区间、告警起始帧、有效性、失败原因。</td><td>真值冻结后再统计；参数变化新建批次。</td></tr>
+</tbody></table>
+<h3>原型实际接口</h3>
+<p><code>GET /api/state</code> 工作台数据及当前权限；<code>GET /api/frame/{clip}/{index}</code> 同帧双路预览；<code>POST /api/setup</code> 首管初始化；<code>POST /api/login</code>、<code>POST /api/logout</code> 登录退出；<code>POST /api/users</code> 新建用户；<code>POST /api/reviews/{id}</code> 领取、分派、复核或补证；<code>GET /api/export/{name}</code> 导出试验表。</p>
+<h3>现场联调优先补的接口</h3>
+<table><thead><tr><th>业务</th><th>建议接口</th><th>验收条件</th></tr></thead><tbody>
+<tr><td>设备上报</td><td><code>POST /api/v1/heartbeats</code><br><code>POST /api/v1/events</code></td><td>同一事件重发三次只建一条记录；断流与无告警分开。</td></tr>
+<tr><td>证据归档</td><td><code>POST /api/v1/events/{id}/evidence</code><br><code>GET /api/v1/events/{id}/timeline</code></td><td>证据迟到可补挂，缺一路明确标识。</td></tr>
+<tr><td>配置发布</td><td><code>POST /api/v1/zones/{id}/publish</code><br><code>POST /api/v1/releases/{id}/ack</code></td><td>设备确认后才标为生效；失败可回退。</td></tr>
+<tr><td>工单验收</td><td><code>POST /api/v1/tasks/{id}/submit</code><br><code>POST /api/v1/tasks/{id}/accept</code></td><td>无权限、越级和过期版本均不能改状态。</td></tr>
+</tbody></table></section>
+<section id="test"><h2><span>08</span>怎么证明系统有用</h2>
+<h3>先用已有证据做一段能复查的演示</h3>
+<p>选择 <code>01_0010_0015</code>，人工占用区间为第 8 至 64 帧，右端点 65 不包含在内。切到“可见光调暗”，双光与热像在第 22 帧告警，可见光在第 79 帧才告警。第 79 帧已超出标注区间，所以可见光既漏掉本次占用，又多出一次区外告警。可用这条记录解释为什么必须保留原片和时间轴。</p>
+<div class="note warn">数据来自 <code>offline_results/20261204_012140_137409</code>。仅一个街面机位、三段相邻片段、两个标注占用事件。数字调暗系数 0.35，不等于真实弱光。调暗条件下可见光命中 1/2，热像与双光均为 2/2；不能据此断言双光优于热像或宣称现场准确率。</div>
+<h3>再做封闭场地验收</h3>
+<ul><li>按手册规划，10 米固定机位，正常光与真实弱光各做界外经过、接近折返、越界停留，每类 5 次，共 30 次。先做双路连续预览并记录断流，再冻结区域与参数。小件、遮挡及邻线干扰另建试验组。</li>
+<li>每次保存录像、时源、人工标注、无效时段和三种方法的输出。报告命中数 / 实际事件数、漏报数、区外告警次数、有效监测时长、不可判数。没有分母时显示“无样本”。</li>
+<li>录像时钟延迟与端到端首告时延分开。后者用可核对的同一时基，从人工确认越界到值守端首次提示，报告有效样本数和 P95，漏报另计。原型表里的中位数不可替代该指标。</li>
+<li>上线前演练：拔掉一路相机、网络中断后恢复、双人抢单、改区后查旧记录、禁用账号、磁盘不足、重启恢复和备份还原。每项保存步骤、预期、实际结果和责任人。</li></ul></section>
+<section id="roadmap"><h2><span>09</span>六人团队怎么开工</h2>
+<p>以每阶段的可验收结果分工。先打通单点位，再复制到多机位。不要把首周时间花在四宫格动画、三维建模或通用大屏编辑器上。</p>
+<table><thead><tr><th>阶段</th><th>优先工作</th><th>通过标准</th></tr></thead><tbody>
+<tr><td>原型 · 当前</td><td>离线结果只读导入、双光回放、分派复核、账户与日志、三方法对照。</td><td>从首告跳到视频，再查到复核人和结论。</td></tr>
+<tr><td>P0 · 单盒接入</td><td>导入自采试次；再接实时双路、设备心跳、断流状态、事件上报与本地缓存。</td><td>一台感知盒实拍，告警只入库一次，重启后能查回证据。</td></tr>
+<tr><td>P1 · 管理闭环</td><td>场站、点位、区域审批、校准验收、检修、消息回执、现场工单、角色数据范围、备份。</td><td>同一事件从产生到验收，旧版本可追溯，越权操作被拒绝。</td></tr>
+<tr><td>P2 · 规模验证</td><td>多点位联动、四画面、盲测训练、错例复盘、独立评估、移动端及外部系统对接。</td><td>两组真实机位独立运行，演练与现场数据隔离，形成评估报告。</td></tr>
+</tbody></table>
+<p><b>六个岗位：</b>① 项目与试验负责人冻结字段、动作和验收口径；② 硬件负责人负责双路取流、时源与断流测试；③ 算法负责人输出判定、质量和参数版本；④ 后端负责人做接入、存储、权限与审计；⑤ 前端负责人做大屏、工作台和后台；⑥ 测试负责人独立标注、跑异常场景、整理证据并录制答辩视频。</p>
+<p><b>第一项联调：</b>共同选一份自采试次目录，先约定点位编号、帧号时基、区域版本、首告时间和缺失值。后端导入，前端能按事件号找回两路同一时刻，再开始做实时推送。</p></section>
+<section id="demo"><h2><span>10</span>本机原型怎么用</h2>
+<figure><img src="static/monitor.png" alt="离线工作台，左侧双光录像和判定时间轴，右侧事件队列及首告记录"><figcaption>离线工作台实屏 · 片段 01_0010_0015，第 30 帧。黄色四边形为虚拟区域。</figcaption></figure>
+<ol><li>保留 <code>rail_platform</code> 与 <code>offline_data</code>、<code>offline_results</code> 的相对位置。双击 <code>启动工作台.cmd</code> 或在项目根目录运行 <code>python rail_platform/server.py</code>，再打开 <a href="http://127.0.0.1:8765/">本机工作台</a>。按 Ctrl + C 停止服务。</li>
+<li>默认是本机访客只读视图。右上角首次使用时创建管理员，自定账号与密码，之后使用该账号登录。可在系统管理中增加复核员或观察员。示例只监听本机，不用于公开部署。</li>
+<li>在监测大屏切换条件，点击三种方法的首告帧或拖动时间轴。在事件中心领取、分派，进入复核任务填写依据。管理员可在系统管理查看记录。效能评估基于只读试验表，人工操作不改变原始结果。</li>
+<li>账号、复核与审计记录保存在 <code>rail_platform/platform.sqlite3</code>。换电脑前停服务并备份数据库和对应批次。不要把数据库、原片或用户信息发布到公共网站。</li></ol>
+</section>
+<footer>依据：本目录“轨界哨兵”科技制作申报材料、方案 2 七天实操与验收手册、离线验证操作与试验记录、现有 Python 脚本与本批次结果，以及三张界面参考图。阶段安排为建议，不代表现场交付承诺。</footer>
+</article></main></html>

@@ -1,0 +1,119 @@
+import {$,all,esc,icon,button,tool,jump,img,tag,gate,role,guest,heading,card,station,stationGate,site,state,table,choice,opts,actions,marks,pointXY,frameImage,api,reload,field,modal,notify,summary,date,exportCSV} from './ui.js'
+import {capture} from './capture.js'
+import { trials, evaluation } from './trials.js'
+export const labPages={zones:['zone','标定核区'],capture:['camera','双光采集'],algorithms:['chip','算法中心'],trials:['tasks','试次管理'],results:['chart','效能评估']}
+const zoneInputs=[['width','防护宽度 / m'],['depth','防护纵深 / m'],['east','检核点横距 / m'],['north','检核点纵距 / m'],['limit','检核容限 / m'],['band','边界误差带 / m'],['margin','外围宽度 / m'],['sync','时差容限 / ms'],['dwell','持续时间 / s']]
+const sample=[[.506,.54],[.562,.54],[.625,.94],[.35,.94]]
+function zones(canvas){
+  let frame=null
+  let channel='rgb'
+  const device=site()
+  const points={rgb:[],ir:[]}
+  let drawing=sample.map(point=>point.slice())
+  const versions=state.data.zones.filter(entry=>entry.device===device?.id)
+  canvas.innerHTML=heading('股道防护图核定','以独立检核点验证 A–D 地面映射。双路核区后，事件将保留当时的版本。',station()+stationGate())+
+    `<div class="calibration">
+    ${card('控制点编辑器',`<div class="editor" id="editor"></div><div class="editorTools"><div class="row">${button('undo','撤销上点')}${button('clear','重新标点','refresh')}</div><span id="markCount"></span></div>`,'<span id="editorMode"></span>','editor-panel')}
+    ${card('核区流程',`<div class="process">${[
+        ['01','固定机位与共视检查','确认双路可用，校正镜头畸变。'],
+        ['02','四个控制点','左远 A → 右远 B → 右近 C → 左近 D。'],
+        ['03','独立检核点 P','另选一个实测位置检查映射残差。'],
+        ['04','冻结防护图','记录误差带、时差容限及盲区。']
+      ].map(([number,title,note])=>`<div><b>${number}</b><div><h3>${title}</h3><p>${note}</p></div></div>`).join('')}</div>
+      <div class="padded"><div id="zone-buttons" class="row">${device?gate(role('engineer'),button('freeze','获取双路标定帧','camera','primary block')):stationGate()}</div><p id="zone-note">当前为 PPT 示意底图，可练习选点，不可发布。</p></div>`,tag(device?.zone_id||'未核区'),'checklist')}</div>
+    <div class="split-cards below">${card('防护图版本',table(['版本','平面残差 RGB / IR','核定人','操作'],versions.map(entry=>[esc(entry.id),entry.checks.rgb.plane+' / '+entry.checks.ir.plane+' m',esc(entry.author),button('zoneInfo:'+entry.id,'详情','','text')]),'尚无核定版本'))}
+    ${card('现场核验参考',`<div class="ref-strip">${[[19,'双光标定'],[25,'股道掩膜'],[24,'脚点标注']].map(([number,label])=>`<button data-act="photo:${number}"><img src="${img(number)}" alt="">${label}</button>`).join('')}</div>`,tag('项目图例'))}</div>`
+  function renderEditor(){
+    const list=frame?points[channel]:drawing
+    $('#editorMode').innerHTML=frame?`<div class="row">${button('channel:rgb','RGB · '+points.rgb.length+'/5','',channel==='rgb'?'active':'')}${button('channel:ir','IR · '+points.ir.length+'/5','',channel==='ir'?'active':'')}</div>`:tag('练习区 · 非实测','amber')
+    $('#editor').innerHTML=`<div class="picture">${frame?frameImage(frame,channel):`<img src="${img(14)}" alt="PPT 并行股道示意">`}${marks(list.slice(0,4),list[4])}</div>`
+    $('#markCount').textContent=list.length===5?'本路标点完成':'下一点：'+'ABCDP'[list.length]+'　'+list.length+' / 5'
+    $('#editor .picture').onclick=event=>{
+      if(list.length>=5)return notify('本路标点已完成，可撤销或重新标点')
+      list.push(pointXY(event));renderEditor()
+    }
+    actions.undo=()=>{list.pop();renderEditor()}
+    actions.clear=()=>{list.length=0;renderEditor()}
+  }
+  actions.channel=next=>{channel=next;renderEditor()}
+  actions.freeze=async()=>{
+    const value=await api('freeze/'+device.id,{})
+    if(!value.rgb||!value.ir)throw Error('请先接入两路有效画面')
+    frame=value
+    points.rgb=[];points.ir=[]
+    renderEditor()
+    $('#zone-note').textContent='已锁定两路画面。时差 '+Math.abs(frame.rgb_ms-frame.ir_ms).toFixed(1)+' ms，15 分钟内提交。'
+    $('#zone-buttons').innerHTML=button('publish','检核并保存','check','primary')+button('freeze','重新采样')
+  }
+  actions.publish=()=>{
+    if(points.rgb.length!==5||points.ir.length!==5)return notify('请在两路画面各标记 A–D 和独立检核点 P')
+    modal('核定矩形地面区域',`<p>以 D 为原点，D→C 为横向、D→A 为纵向。仅适用已校正、共视的平整矩形区域。请按实测值填写。</p>
+      <div class="fields">${zoneInputs.map(([key,label])=>field(key,label,'','required step="any" min="0"','number')).join('')}</div>
+      <label>盲区及现场检核记录<textarea name="notes" required maxlength="300"></textarea></label>
+      <label class="inline"><input type="checkbox" name="confirmed" required>已核实机位、双路畸变校正、共视与检核点</label>`,
+      values=>api('zones/'+device.id,{...values,confirmed:true,rgb:points.rgb.slice(0,4),ir:points.ir.slice(0,4),rgb_check:points.rgb[4],ir_check:points.ir[4],revision:device.version,frame_id:frame.id}),'核定并冻结',true)
+  }
+  renderEditor()
+}
+actions.zoneInfo=key=>{
+  const zone=state.data.zones.find(value=>value.id===key)
+  modal('防护图 · '+key,summary([...zoneInputs.map(([code,label])=>[label,zone[code]]),['核定时间',date(zone.created)],['RGB 横向残差',zone.checks.rgb.lateral+' m'],['IR 横向残差',zone.checks.ir.lateral+' m']])+`<p>${esc(zone.notes)}</p>`+
+    table(['点位','RGB 归一化坐标','IR 归一化坐标'],[0,1,2,3,4].map(index=>['ABCDP'[index],...['rgb','ir'].map(channel=>(index===4?zone[channel+'_check']:zone[channel][index]).map(value=>value.toFixed(4)).join(', '))])))
+}
+let algorithmTab='registry'
+function algorithms(canvas){
+  const {algorithms,engines}=state.data
+  canvas.innerHTML=heading('算法中心','登记受支持的处理入口和版本，在已接入画面上进行图像测试。',station()+gate(role('engineer'),button('algorithm','登记算法','plus','primary')))+
+    `<div class="tabs">${[['registry','算法库'],['default','默认方案'],['pose','目标与关键点']].map(([key,label])=>button('algoPage:'+key,label,'',key===algorithmTab?'active':'')).join('')}</div><div id="algorithms"></div>`
+  const output=$('#algorithms')
+  if(algorithmTab==='default'){
+    const config=state.data.default
+    output.innerHTML=card('默认图像测试方案',`<div class="padded narrow">${choice('engine','运行方案',algorithms.filter(item=>item.enabled).map(item=>[item.id,item.name]),config.algorithm)}
+      ${field('weight','融合时可见光权重',config.weight,'step=".05" min="0" max="1" required','number')}
+      <div class="row">${gate(role('engineer'),button('saveDefault','保存默认方案','check','primary')+button('tryDefault','运行测试','play'))}</div>
+      <p>该方案仅用于手动图像测试。融合前按 A–D 标记映射地面区域；双三次插值不恢复真实细节。</p></div>`)
+    return
+  }
+  if(algorithmTab==='pose'){
+    output.innerHTML=card('脚点与接触位置',`<div class="padded"><p>人员依据可辨脚点，小件依据底部接触范围。下图是 PPT 标注示例，未接入姿态模型。</p>
+      <div class="gallery">${[29,30,24,31,32,33].map((number,index)=>`<button data-act="photo:${number}"><img src="${img(number)}" alt="">${['站台邻线','并行股道','人员横穿','夜间近距','夜间远距','夜间过轨'][index]}</button>`).join('')}</div>
+      ${jump('/watch#live','前往值守标注','up')}</div>`,tag('人工复核'))
+    return
+  }
+  output.innerHTML=`<div class="panel"><div class="filter"><input type="search" id="query" placeholder="算法名称或编号"><select id="engine" aria-label="处理类型">${opts([['','全部类型'],...Object.entries(engines)])}</select>
+    <select id="enabled" aria-label="启用状态">${opts(['全部状态','启用','停用'])}</select>${button('filterAlgo','查询','search','primary')}${button('resetAlgo','清空')}</div>
+    <div id="algorithm-table"></div></div><p class="fine">图像增强仅辅助查看。变化与运动候选不代表已识别人员类别或完成跨帧身份跟踪。</p>`
+  actions.filterAlgo=()=>{
+    const entries=algorithms.filter(entry=>(entry.name+entry.id).toLowerCase().includes($('#query').value.trim().toLowerCase())&&
+      (!$('#engine').value||entry.engine===$('#engine').value)&&(!$('#enabled').selectedIndex||entry.enabled===($('#enabled').selectedIndex===1)))
+    $('#algorithm-table').innerHTML=table(['算法名称','编号','版本','运行入口','状态','操作'],entries.map(entry=>[
+      '<b>'+esc(entry.name)+'</b>',esc(entry.id),esc(entry.version),engines[entry.engine],tag(entry.enabled?'启用':'停用',entry.enabled?'green':''),
+      `<div class="row">${role('engineer')?((entry.enabled?button('try:'+entry.id,'图像测试','','text'):'')+button('algorithm:'+entry.id,'修改','','text')+(role()&&!Object.hasOwn(engines,entry.id)?button('remove:algorithms:'+entry.id,'删除','','danger text'):'')):tag('只读')}</div>`]))
+  }
+  actions.resetAlgo=()=>{$('#query').value='';$('#engine').selectedIndex=0;$('#enabled').selectedIndex=0;actions.filterAlgo()}
+  $('#query').oninput=$('#engine').onchange=$('#enabled').onchange=actions.filterAlgo
+  actions.filterAlgo()
+}
+actions.algoPage=key=>{algorithmTab=key;state.render()}
+actions.algorithm=key=>{
+  const current=state.data.algorithms.find(entry=>entry.id===key)
+  modal(key?'修改算法':'登记算法',field('name','算法名称',current?.name,'required maxlength="50"')+field('id','算法编号',key,'required pattern="[A-Za-z0-9_\\-]{2,32}" '+(key?'readonly':''))+field('version','版本',current?.version||'1.0')+
+    choice('engine','运行入口',Object.entries(state.data.engines),current?.engine)+choice('enabled','启用状态',[['true','启用'],['false','停用']],current?.enabled??true),
+    values=>api('algorithms',{...values,edit:Boolean(key)}))
+}
+actions.saveDefault=async()=>{
+  await api('default/'+$('[name=engine]').value+'?weight='+$('[name=weight]').value,{})
+
+  await reload()
+  notify('方案已更新')
+}
+actions.tryDefault=()=>actions.try($('[name=engine]').value,$('[name=weight]').value)
+actions.try=async(key,weight=state.data.default.weight)=>{
+  if(!site())throw Error('请先登记终端并连接采集页')
+  const result=await api('process/'+site().id+'/'+key+'?weight='+weight,{})
+  modal('图像测试 · '+key,`<img class="photo" src="data:image/jpeg;base64,${result.image}" alt="测试结果"><p>${result.size.join(' × ')} 像素　${result.points.length?'变化候选 '+result.points.length+' 处，标记为底部中心估计。':''}仅辅助观察，不触发告警。</p>`,null,'',true)
+}
+export function lab(canvas){
+  const pages={zones,capture,algorithms,trials,results:evaluation}
+  pages[state.page](canvas)
+}
