@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ import zipfile
 
 import numpy as np
 
+import endurance
 import research
 
 
@@ -29,6 +31,25 @@ def calibration():
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_run_timeline(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        endurance.initialize(db)
+        zone = dict(id='v1', sync=30, source='x')
+        frame = dict(received=100, source='x', rgb='1', ir='1', rgb_ms=0, ir_ms=10)
+        endurance.start(db, 'd', zone, 'test', 'tester', frame, 100)
+        endurance.sample(db, 'd', dict(frame, received=102, ir=''))
+        endurance.sample(db, 'd', dict(frame, received=105, ir_ms=60))
+        live = endurance.report(db, endurance.active(db, 'd'), 114, True)
+        self.assertEqual((live['seconds']['断流'], live['gaps'], live['current']), (3, 1, '断流'))
+        endurance.sample(db, 'd', dict(frame, received=114))
+        endurance.finish(db, 'd', 116, 'end')
+        saved = endurance.report(db, db.execute('SELECT * FROM runs').fetchone(), 140, True)
+        self.assertEqual(saved['seconds'], {'通过': 4, '单路': 3, '超限': 6, '断流': 3})
+        self.assertEqual((saved['elapsed'], saved['gaps'], saved['ratio']), (16, 1, .25))
+        self.assertEqual([s['state'] for s in saved['intervals']], ['通过', '单路', '超限', '断流', '通过'])
+
     def test_single_and_three_points(self):
         zone = calibration()
         for n in (3, 1):
@@ -140,6 +161,23 @@ class WorkbenchTests(unittest.TestCase):
         packet = dict(rgb=self.image, ir=self.image, rgb_ms=1000, ir_ms=1010, source=self.site)
         self.request('capture/' + self.site, {**packet, **extra})
 
+    def test_expense_permissions_and_void(self):
+        row = dict(device=self.site, category='设备', day='2025-12-12', reference='A-01',
+                   amount='39.14', detail='设备验证')
+        self.request('expenses', row, 403, anonymous=True)
+        self.request('expenses', dict(row, amount='1.234'), 422)
+        self.request('expenses', dict(row, day='2999-01-01'), 400)
+        key = self.request('expenses', row)['id']
+        self.request('expenses', row, 409)
+        self.assertNotIn('expenses', self.request('state', anonymous=True))
+        self.assertEqual(self.request('state')['expenses'][0]['cents'], 3914)
+        path = 'expenses/' + key + '/void'
+        self.request(path, dict(reason=' '), 422)
+        self.request(path, dict(reason='test'))
+        self.request(path, dict(reason='test'), 409)
+        self.assertEqual(self.request('state')['expenses'][0]['void']['reason'], 'test')
+        self.assertNotEqual(self.request('expenses', row)['id'], key)
+
     def test_diagnostics(self):
         self.assertEqual(self.request('health')['service'], 'rail-sentinel')
         self.assertEqual(self.request('state', anonymous=True)['devices'], [])
@@ -159,9 +197,10 @@ class WorkbenchTests(unittest.TestCase):
         self.send()
         key = event['id']
         self.request('package/' + key, {}, 403, anonymous=True)
+        self.request('actions/' + key, dict(action='领取', version=1, work_seconds=12), 400)
         self.request('actions/' + key, dict(action='领取', version=1))
         self.request('actions/' + key, dict(action='领取', version=1), 409)
-        self.request('actions/' + key, dict(action='复核', result='确认占用', note='checked', version=2))
+        self.request('actions/' + key, dict(action='复核', result='确认占用', note='checked', version=2, work_seconds=42))
         self.request('actions/' + key, dict(action='确认清空', note='checked', version=3))
         self.request('actions/' + key, dict(action='归档', version=4))
         with zipfile.ZipFile(io.BytesIO(self.request('package/' + key, {}))) as bundle:
@@ -173,21 +212,68 @@ class WorkbenchTests(unittest.TestCase):
             self.assertFalse(files)
             report = json.loads(bundle.read('manifest.json'))
             self.assertEqual(report['event']['status'], '已归档')
+            self.assertEqual(next(log['work_seconds'] for log in report['event']['log'] if log['action']=='复核'), 42)
             self.assertEqual(report['event']['zone'], report['zone']['id'])
             self.assertEqual(len(report['frames']), 2)
             self.assertTrue(report['frames'][0]['anchor'])
 
+    def test_delayed_observation(self):
+        frame = self.request('observe/' + self.site, {})
+        for i in range(19):
+            self.send(rgb_ms=1010 + i)
+        args = dict(point=[.5, .5], kind='人员', note='delayed', frame_id=frame['id'], revision=frame['revision'])
+        event = self.request('events/' + self.site, args)
+        self.send()
+        self.assertEqual((event['count'], event['anchor']), (9, 0))
+        self.assertIsNone(self.request('pulse', anonymous=True)['latest'])
+        self.assertEqual(self.request('pulse')['latest']['id'], event['id'])
+        with zipfile.ZipFile(io.BytesIO(self.request('package/' + event['id'], {}))) as bundle:
+            evidence = json.loads(bundle.read('manifest.json'))['frames']
+            self.assertEqual(len(evidence), 9)
+            self.assertTrue(evidence[0]['anchor'])
+
+    def test_observation_runs(self):
+        params = dict(device=self.site, zone=self.site + '-V02', label='test')
+        self.request('runs?device=' + self.site, code=403, anonymous=True)
+        self.request('runs', params, 403, anonymous=True)
+        self.request('runs', dict(params, zone='older'), 409)
+        key = self.request('runs', params)['id']
+        self.request('runs', params, 409)
+        self.send(ir='')
+        self.assertEqual(self.request('runs/' + key)['current'], '单路')
+        self.send()
+        frame = self.request('freeze/' + self.site, {})
+        self.request('zones/' + self.site, dict(calibration(), frame_id=frame['id'], revision=2))
+        report = self.request('runs?device=' + self.site)[0]
+        self.assertEqual((report['id'], report['reason'], report['samples']), (key, '核区版本已变更', 3))
+        self.request('runs/' + key + '/finish', {}, 409)
+        next_key = self.request('runs', dict(params, zone=self.site + '-V03'))['id']
+        self.request('runs/' + next_key + '/finish', {})
+        self.assertIsNotNone(self.request('runs/' + next_key)['stopped'])
+
     def test_frozen_batch(self):
         truth = dict(device=self.site, truth='侵限', reference='test', window=200, seconds=60)
+        frame = self.request('observe/' + self.site, {})
+        args = dict(point=[.5, .5], kind='人员', note='test', frame_id=frame['id'], revision=frame['revision'])
+        event = self.request('events/' + self.site, args)
+        frozen = self.request('freeze/' + self.site, {})
+        self.request('zones/' + self.site, dict(calibration(), frame_id=frozen['id'], revision=2))
+        self.request('truth/T11', dict(truth, event_id=event['id']), 409)
+        self.request('truth/T11', dict(truth, clip_id='missing'), 409)
         self.request('truth/T11', truth)
         self.request('truth/T12', dict(truth, window=201), 409)
         self.request('batches/1?count=1', {}, 409)
         score = {m: dict(delay=100, false=0, release=-25) for m in research.MODES}
         self.request('scores/T11', {**score, '热像': dict(score['热像'], truncated=True)}, 400)
+        self.request('scores/T11', {**score, '热像': dict(score['热像'], issue='断流')}, 400)
+        score['热像'] = dict(false=0, issue='断流')
         self.request('scores/T11', score)
         self.request('scores/T11', score, 409)
         self.request('batches/1?count=1', {})
         self.request('truth/T11', truth, 409)
         self.request('batches/1', code=403, anonymous=True)
-        self.assertEqual(self.request('batches/1')['metrics'][0]['release'], -25)
+        archived = self.request('batches/1')
+        self.assertEqual(archived['metrics'][0]['release'], -25)
+        trial = next(t for t in archived['trials'] if t['id'] == 'T11')
+        self.assertEqual(trial['scores']['热像']['issue'], '断流')
         self.assertEqual(self.request('state')['metrics'][0]['eligible'], 0)

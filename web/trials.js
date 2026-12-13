@@ -1,4 +1,18 @@
 import {$,icon,opts,esc,tag,button,card,heading,jump,choice,field,table,actions,modal,api,state,site,station,role,gate,exportCSV,summary} from './ui.js'
+function bindingOptions(device){
+  const events=state.data.events.filter(t=>t.device===device.id&&t.zone===device.zone_id)
+  const clips=state.data.recordings.filter(c=>c.device===device.id&&c.source===device.zone.source&&c.started*1000>=Date.parse(device.zone.created))
+  const ids=[...new Set(clips.map(c=>c.id))]
+  const options=(key,label,choices)=>`<label>${label}<select name="${key}">${opts([['','不关联'],...choices])}</select></label>`
+  return options('event_id','同版本事件（可选）',events.map(e=>[e.id,e.id+' · '+e.kind+' · '+e.created.slice(5,19).replace('T',' ')]))+
+    options('clip_id','同源录像（可选）',ids.map(id=>{
+      const group=clips.filter(c=>c.id===id)
+      return [id,new Date(group[0].started*1000).toLocaleString('zh-CN')+' · '+group.map(c=>c.channel.toUpperCase()).join(' / ')+' · '+id.slice(0,6)]
+    }))
+}
+function evidenceLinks(t){
+  return `<div class="row">${t.clip_id?button('replay:'+t.clip_id,'回放关联录像','play'):''}${t.event_id?button('event:'+t.event_id,'查看关联事件','bell'):''}${t.zone?button('zoneInfo:'+t.zone,'核对防护图','zone'):''}</div>`
+}
 const methods=['可见光','热像','双光']
 const routes=['界外通过','近界折返','越界停留']
 const lights=['正常光','真实弱光']
@@ -29,7 +43,7 @@ actions.trial=key=>{
   const title=trial.id+' · '+trial.light+' · '+trial.route
   const info=summary([['点位',trial.device||site()?.name],['区域版本',trial.zone||site()?.zone_id],['真值',trial.truth],['状态',trialState(trial)]])
   if(trial.scores||trial.truth==='不可判'||!role('engineer')){
-    modal(title,info+`<p>${esc(trial.reference)}</p>`+(trial.scores?scoreTable(trial):gate(role('engineer'),'')),null,'',true)
+    modal(title,info+`<p>${esc(trial.reference)}</p>`+(trial.scores?scoreTable(trial):gate(role('engineer'),''))+evidenceLinks(trial),null,'',true)
     return
   }
   if(!trial.truth){
@@ -39,7 +53,7 @@ actions.trial=key=>{
       field('reference','参考录像索引、出入时刻或不可判原因','','required maxlength="200"')+
       field('seconds','有效观察时间 / 秒（故障时可为 0）','','required min="0" step="any"','number')+
       field('window','预定匹配时间窗 / 毫秒',fixed?.window,'required min="1" max="60000" '+(fixed?'readonly':''),'number')+
-      '<p>核对后冻结，不可覆盖。请勿填入调参记录。</p>',
+      bindingOptions(site())+'<p>核对后冻结，不可覆盖。请勿填入调参记录。</p>',
       values=>api('truth/'+key,{...values,batch,device:site().id}),'冻结真值')
   }else{
     const positive=trial.truth==='侵限'
@@ -48,17 +62,17 @@ actions.trial=key=>{
         ${positive?field('delay'+i,'首告 / ms','','min="0" step="any" max="'+trial.window+'" placeholder="漏报留空"','number'):''}
         ${field('false'+i,'核心误报次数','','required min="0"','number')}
         ${positive?field('repeats'+i,'重复起报次数',0,'min="0" required','number')+field('release'+i,'解除偏差 / ms','','step="any" placeholder="未测留空"','number')+
-          `<label class="inline"><input type="checkbox" name="cut${i}">截断</label>`:''}</div>`).join(''),
+          `<label class="inline"><input type="checkbox" name="cut${i}">截断</label><label class="miss-cause">漏报原因<select name="issue${i}">${opts([['','未记录'],'断流','仅待复核','程序失效','未起报','超出时间窗','其他'])}</select></label>`:''}</div>`).join(''),
       values=>api('scores/'+key+'?batch='+batch,Object.fromEntries(methods.map((mode,i)=>[mode,{
-        delay:values['delay'+i]||null,false:values['false'+i],repeats:values['repeats'+i]||0,
+        issue:values['issue'+i]||'',delay:values['delay'+i]||null,false:values['false'+i],repeats:values['repeats'+i]||0,
         release:values['release'+i]||null,truncated:Boolean(values['cut'+i])
       }]))),'提交三路对照',true)
   }
 }
 function scoreTable(trial){
-  return table(['方法','匹配首告 / ms','核心误报','重复起报','解除偏差 / ms'],methods.map(name=>{
+  return table(['方法','匹配首告 / ms','核心误报','重复起报','解除偏差 / ms','漏报原因'],methods.map(name=>{
     const s=trial.scores[name]
-    return [name,s.delay??(trial.truth==='侵限'?'漏报':'—'),s.false,s.repeats??'—',s.truncated?'截断':s.release??'—']
+    return [name,s.delay??(trial.truth==='侵限'?'漏报':'—'),s.false,s.repeats??'—',s.truncated?'截断':s.release??'—',esc(s.issue||'—')]
   }))
 }
 
@@ -73,7 +87,7 @@ function chart(rows,[title,field,base]){
 export function evaluation(canvas){
   let report=state.data,light='全部'
   const options=[[state.data.batch,'第 '+state.data.batch+' 批 · 当前'],...state.data.history.map(b=>[b.id,`第 ${b.id} 批 · 已封存 ${b.count} 次`])]
-  canvas.innerHTML=heading('效能评估','按同一批次、同一真值比较三种方法。无分母时保留空值。',`<select id="batch" aria-label="试验批次">${opts(options)}</select>`+button('trialCSV','导出试次','down')+button('metricsCSV','导出统计','down','primary'))+'<div id="report"></div>'
+  canvas.innerHTML=heading('效能评估','按同一批次、同一真值比较三种方法。无分母时保留空值。',`<select id="batch" aria-label="试验批次">${opts(options)}</select>`+button('trialCSV','导出试次','down')+button('metricsCSV','导出统计','down')+button('printReport','打印报告','print','primary'))+'<div id="report"></div>'
   const host=$('#report')
   const select=$('#batch')
   function paint(){
@@ -97,8 +111,9 @@ export function evaluation(canvas){
   }
   actions.scored=id=>{
     const t=report.trials.find(t=>t.id===id)
-    modal(t.id+' · '+t.light+' · '+t.route,summary([['真值',t.truth],['版本',t.zone],['真值记录人',t.author],['计分人',t.scorer]])+`<p>${esc(t.reference)}</p>`+scoreTable(t),null,'',true)
+    modal(t.id+' · '+t.light+' · '+t.route,summary([['真值',t.truth],['版本',t.zone],['真值记录人',t.author],['计分人',t.scorer]])+`<p>${esc(t.reference)}</p>`+scoreTable(t)+evidenceLinks(t),null,'',true)
   }
+  actions.printReport=()=>printReport(report,light)
   actions.light=value=>{light=value;paint()}
   select.onchange=async()=>{
     select.disabled=true
@@ -109,10 +124,37 @@ export function evaluation(canvas){
     finally{select.disabled=false}
   }
   actions.metricsCSV=()=>exportCSV('第'+report.batch+'批_三路评估',columns,report.metrics.map(metrics))
-  actions.trialCSV=()=>exportCSV('第'+report.batch+'批_主试记录',['试次','光照','路线','状态','点位','版本','真值','参考记录','有效秒','匹配窗口ms','真值记录人','冻结时间','计分人','计分时间',...methods.flatMap(m=>['时延ms','核心误报','重复起报','解除偏差ms','截断'].map(s=>m+s))],
-    report.trials.map(t=>[t.id,t.light,t.route,trialState(t),t.device,t.zone,t.truth,t.reference,t.seconds,t.window,t.author,t.created,t.scorer,t.scored_at,...methods.flatMap(m=>{
+  actions.trialCSV=()=>exportCSV('第'+report.batch+'批_主试记录',['试次','光照','路线','状态','点位','版本','真值','参考记录','有效秒','匹配窗口ms','事件编号','录像编号','真值记录人','冻结时间','计分人','计分时间',...methods.flatMap(m=>['时延ms','核心误报','重复起报','解除偏差ms','截断','漏报原因'].map(s=>m+s))],
+    report.trials.map(t=>[t.id,t.light,t.route,trialState(t),t.device,t.zone,t.truth,t.reference,t.seconds,t.window,t.event_id,t.clip_id,t.author,t.created,t.scorer,t.scored_at,...methods.flatMap(m=>{
       const s=t.scores?.[m]
-      return [s?.delay,s?.false,s?.repeats,s?.release,s?.truncated]
+      return [s?.delay,s?.false,s?.repeats,s?.release,s?.truncated,s?.issue]
     })]))
   paint()
+}
+
+function printReport(report,light){
+  const trials=report.trials.filter(t=>t.truth&&(light==='全部'||t.light===light))
+  const complete=trials.filter(t=>t.scores)
+  const rows=report.metrics.filter(r=>r.light===light)
+  const cases=trials.map(t=>{
+    const value=m=>{
+      const s=t.scores?.[m]
+      return !s?'—':s.delay!=null?s.delay+' ms':t.truth==='侵限'?'漏报'+(s.issue?' · '+s.issue:''):s.false?'误报 × '+s.false:'无误报'
+    }
+    return [t.id,t.light,t.route,t.truth,...methods.map(value),esc(t.event_id||t.clip_id?.slice(0,8)||t.reference?.slice(0,14))]
+  })
+  const page=document.createElement('article')
+  page.id='print-report'
+  page.innerHTML=`<header><b>轨界哨兵　/　同场对照报告</b><span>第 ${report.batch} 批　·　${light}　·　${report.batch===state.data.batch?'当前批次':'已封存'}</span></header>
+    <h1>10 m 人员主试</h1><p>生成于 ${new Date().toLocaleString('zh-CN')}　·　防护图 ${esc(trials[0]?.zone||'尚未锁定')}　·　匹配窗 ${trials[0]?.window?trials[0].window+' ms':'—'}</p>
+    <div class="print-summary">${complete.length?'已计分 '+complete.length+' 次':'尚无已计分数据，本页仅展示试验设计与登记进度'}　 /　真值不可判 ${trials.filter(t=>t.truth==='不可判').length} 次　 /　待计分 ${trials.filter(t=>t.truth!=='不可判'&&!t.scores).length} 次</div>
+    <h2>事件级结果</h2>
+    ${table(['方法','命中 / 侵限','召回率','Wilson 95% 区间','误报负例 / 负例','首告中位数','解除中位数','截断'],rows.map(r=>[r.mode,r.hits+' / '+r.positives,percent(r.hits,r.positives),r.interval?r.interval.join('–')+'%':'—',r.negative_fp+' / '+r.negatives,r.median==null?'—':r.median+' ms',r.release==null?'—':r.release+' ms',r.truncated]))}
+    <h2>试次明细</h2>${table(['试次','光照','动作','独立真值',...methods,'事件 / 录像 / 索引摘要'],cases,'本分组暂无已标注试次')}
+    <p>三种方法共用同一真值。正例列首条匹配告警的时延，负例列核心误报次数。真值明确但系统失效按漏报计。解除偏差为解除时刻减实际退出时刻，负值表示提前解除，截断单列。此表依据人工登记记录生成。</p>
+    <footer>轨界哨兵　·　v${state.data.service.version}　／　内部研究记录</footer>`
+  $('#print-report')?.remove()
+  document.body.append(page)
+  window.addEventListener('afterprint',()=>page.remove(),{once:true})
+  window.print()
 }

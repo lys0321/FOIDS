@@ -11,7 +11,7 @@ import time
 import webbrowser
 
 BASE = Path(__file__).resolve().parent
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 PORT = int(os.environ.get("RAIL_PORT", 8765))
 URL = f"http://127.0.0.1:{PORT}"
 LOG = BASE / "launcher.log"

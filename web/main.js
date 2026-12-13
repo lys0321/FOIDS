@@ -165,14 +165,41 @@ document.addEventListener('click',event=>{
     window.open(link.href,'_blank','noopener')
   }
 },true)
-let probing=false
+let probing=false,latestEvent
+actions.dismissNotice=()=>$('#notice').hidden=true
+actions.openNotice=async id=>{
+  actions.dismissNotice()
+  await actions.event(id)
+}
+function announce(entry){
+  const notice=$('#notice')
+  if(latestEvent===undefined)latestEvent=state.data.events[0]?.id||''
+  if(!entry||entry.cleared){notice.hidden=true;return}
+  if(entry.id===latestEvent||dialog.open)return
+  latestEvent=entry.id
+  notice.className=entry.level==='核心区告警'?'urgent':''
+  notice.innerHTML=`${icon('bell')}<div><b>${esc(entry.level)}　${esc(entry.name)}</b><small>${esc(entry.id)} · ${esc(entry.status)}</small></div>
+    ${button('openNotice:'+entry.id,'查看','arrow','text')}${tool('dismissNotice','关闭提示','close')}`
+  notice.hidden=false
+}
 async function heartbeat(){
   if(probing||document.hidden)return
   probing=true
   const banner=$('#outage')
   try{
-    const report=await api('health')
+    const report=await api('pulse')
     if(report.service!=='rail-sentinel')throw Error()
+    if(state.data){
+      if(report.user.name!==state.data.user.name||report.user.role!==state.data.user.role){
+        dialog.close()
+        actions.dismissNotice()
+        state.cleanup()
+        latestEvent=undefined
+        await reload()
+        notify(guest()?'会话已结束，请重新登录':'登录账号已变更，工作台已同步')
+      }
+      if((system==='watch'||system==='ops')&&!guest())announce(report.latest)
+    }
     if(!banner.hidden&&!dialog.open&&!state.capturing){
       await reload()
       notify('本机服务已恢复，请重新核实采集状态')
@@ -181,7 +208,7 @@ async function heartbeat(){
   }catch{banner.hidden=false}
   finally{probing=false}
 }
-setInterval(heartbeat,5000)
+setInterval(heartbeat,3000)
 document.addEventListener('visibilitychange',heartbeat)
 state.render=render
-reload().catch(problem=>{$('#outage').hidden=false;root.innerHTML=`<div class="boot">连接服务失败：${esc(problem.message)}${button('refresh','重试')}</div>`})
+reload().then(()=>{latestEvent=state.data.events[0]?.id||''}).catch(problem=>{$('#outage').hidden=false;root.innerHTML=`<div class="boot">连接服务失败：${esc(problem.message)}${button('refresh','重试')}</div>`})

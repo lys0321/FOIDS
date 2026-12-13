@@ -1,7 +1,9 @@
 import {$,all,esc,icon,button,tool,jump,img,role,guest,gate,heading,card,state,roles,table,actions,modal,api,field,tag,choice,summary,date,status,stationGate,exportCSV,opts} from './ui.js'
 import {eventsList,setupEvents,archive} from './events.js'
+import {runs} from './runs.js'
+import {reports} from './reports.js'
 export const opsPages={
-  health:['signal','运行总览','资源管理'],agents:['chip','终端管理'],locations:['pin','点位与防护图'],
+  health:['apps','运行总览','资源管理'],agents:['chip','终端管理'],locations:['pin','点位与防护图'],runs:['signal','连续观测'],
   tasks:['tasks','任务与流程','值守业务'],reports:['chart','报表管理'],resources:['database','证据资源'],
   users:['user','账号与权限','系统配置'],audit:['log','操作审计'],settings:['tuning','基础配置']
 }
@@ -90,6 +92,7 @@ export function ops(canvas){
   const {devices,events,audit}=state.data
   const page=state.page
   if(page==='agents')return agents(canvas)
+  if(page==='runs')return runs(canvas)
   if(page==='users')return accounts(canvas)
   if(page==='tasks'){
     canvas.innerHTML=heading('任务与流程','建档 → 领取或指派 → 人工复核 → 清空确认 → 归档。',jump('/watch#live','进入值守','watch'))+card('待办与历史',eventsList())
@@ -100,8 +103,7 @@ export function ops(canvas){
   if(page==='health')return healthDashboard(canvas)
   if(page==='audit')canvas.innerHTML=heading('操作审计','仅显示最近 500 条操作记录。',gate(role(),button('auditCSV','导出记录','down')))+
     (role()?card('操作日志',table(auditFields,audit.map(entry=>logRow(entry).map(value=>esc(value))))):card('操作日志','<div class="empty">仅管理员可查看</div>'))
-  if(page==='reports')canvas.innerHTML=heading('报表管理','试验指标与值守事件独立统计。')+stats([['bell','已登记事件',events.length],['tasks','已归档',events.filter(row=>row.status==='已归档').length],['lab','已计分试次',state.data.trials.filter(row=>row.scores).length]])+
-    card('报表目录',table(['报表','内容','入口'],[['事件记录','点位、等级、复核进度',jump('#tasks','导出事件','up')],['试验对照','三路统计、时延与召回率',jump('/lab#results','导出结果','up')],['终端台账','注册、位置、心跳',jump('#agents','导出台账','up')]]))
+  if(page==='reports')return reports(canvas)
   if(page==='resources')canvas.innerHTML=heading('证据资源','按编号保存采样帧、历史防护图和复核记录。')+card('同步录像',archive(),jump('/lab#capture','新建录像','camera','text'))+card('采样证据',table(['事件编号','点位','防护图','采样帧数','来源','操作'],events.map(row=>[row.id,esc(row.name),esc(row.zone||'未核区'),row.count,esc(row.origin),button('event:'+row.id,'回看','','text')]),'暂无已留存的事件证据'))
   if(page==='settings')canvas.innerHTML=heading('基础配置','三个系统共用账号、点位、事件编号和防护图版本。')+card('运行配置',summary([['部署','本机服务'],['会话有效期','8 小时'],['时间依据','浏览器画面取样'],['默认测试方案',state.data.default.algorithm],['防护图','逐点核定 · 版本留存'],['存储','SQLite · 本地']]))+
     card('管理入口',`<div class="padded row">${jump('/lab#algorithms','算法与默认方案','chip')}${jump('#users','权限设置','user')}${jump('/lab#zones','防护图与时差容限','zone')}</div>`)
@@ -127,6 +129,7 @@ function healthDashboard(canvas){
   })
   const next=!devices.length?['/ops#agents','登记首台终端']:!linked.length?['/lab#capture','接入采集']:!good.length?['/lab#zones','核查双路配对']:['/watch#live','进入值守']
   const checklist=[
+    ['signal','连续观测','配对时长与断流区间','','#runs'],
     ['chip','采集终端','登记位置、股道与机位',devices.length,'#agents'],
     ['zone','防护图','核对最新版本与独立测点',devices.filter(d=>d.zone).length,'#locations'],
     ['tasks','未归档任务','领取、复核与清空确认',open.length,'#tasks'],

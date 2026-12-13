@@ -1,5 +1,6 @@
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 import hashlib
 import base64
 import io
@@ -22,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ConfigDict
 import research
+import endurance
 from launcher import STOP, VERSION
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import uvicorn
@@ -56,6 +58,7 @@ def database(write=False):
 
 def initialize():
     with database(True) as connection:
+        endurance.initialize(connection)
         connection.execute('''CREATE TABLE IF NOT EXISTS users (
             name TEXT PRIMARY KEY, role TEXT NOT NULL, salt BLOB NOT NULL, digest BLOB NOT NULL)''')
         connection.execute('''CREATE TABLE IF NOT EXISTS sessions (
@@ -63,7 +66,7 @@ def initialize():
         connection.execute('''CREATE TABLE IF NOT EXISTS audit (
             id INTEGER PRIMARY KEY, timestamp TEXT, actor TEXT, action TEXT, detail TEXT)''')
         connection.execute('CREATE TABLE IF NOT EXISTS disabled (name TEXT PRIMARY KEY)')
-        for table in ('devices', 'zones', 'events', 'trials', 'algorithms', 'config', 'batches'):
+        for table in ('devices', 'zones', 'events', 'trials', 'algorithms', 'config', 'batches', 'expenses'):
             connection.execute(f'CREATE TABLE IF NOT EXISTS {table} (id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
         connection.execute('''CREATE TABLE IF NOT EXISTS evidence (
             event TEXT, seq INTEGER, frame TEXT NOT NULL, PRIMARY KEY(event,seq))''')
@@ -188,6 +191,19 @@ def health_info():
             'uptime': int(time.monotonic() - STARTED)}
 
 
+@app.get('/api/pulse')
+def pulse(request: Request):
+    with database() as connection:
+        user = current(connection, request)
+        latest = None
+        if user['role'] != 'guest':
+            row = connection.execute('SELECT payload FROM events ORDER BY rowid DESC LIMIT 1').fetchone()
+            if row:
+                event = json.loads(row[0])
+                latest = {k: event[k] for k in ('id','name','level','cleared','device','status')}
+        return dict(health_info(), user=user, latest=latest)
+
+
 @app.post('/api/setup')
 def setup(account: Account, response: Response):
     with database(True) as connection:
@@ -302,6 +318,7 @@ class Observation(Input):
 
 
 class Action(Input):
+    work_seconds: int | None = Field(default=None, ge=1, le=86400)
     action: Literal['领取', '指派', '复核', '补证', '确认清空', '归档']
     version: int
     owner: str = Field(default='', max_length=24)
@@ -310,6 +327,8 @@ class Action(Input):
 
 
 class Truth(Input):
+    clip_id: str = Field(default='', max_length=48)
+    event_id: str = Field(default='', max_length=50)
     batch: int = 1
     truth: Literal['侵限', '未侵限', '不可判']
     seconds: float = Field(ge=0, le=86400)
@@ -319,6 +338,7 @@ class Truth(Input):
 
 
 class Score(Input):
+    issue: Literal['', '断流', '仅待复核', '程序失效', '未起报', '超出时间窗', '其他'] = ''
     release: float | None = Field(default=None, ge=-86400000, le=86400000)
     truncated: bool = False
     repeats: int = Field(default=0, ge=0, le=100000)
@@ -328,7 +348,7 @@ class Score(Input):
 
 def live_status(device):
     queue = LIVE.get(device['id'])
-    return bool(device['enabled'] and queue and 0 <= time.time() - queue[-1]['received'] < 6)
+    return bool(device['enabled'] and queue and 0 <= time.time() - queue[-1]['received'] < endurance.TTL)
 
 
 def telemetry(device):
@@ -373,6 +393,7 @@ def state(request: Request):
             '''SELECT id,device,source,channel,started,ended,actor,length(body) AS bytes
                FROM recordings ORDER BY started DESC''')] if logged else []
         if admin:
+            data['expenses'] = rows(connection, 'expenses')
             data['users'] = [dict(row) for row in connection.execute(
                 'SELECT name,role,name NOT IN (SELECT name FROM disabled) AS enabled FROM users ORDER BY rowid')]
             data['audit'] = [dict(row) for row in connection.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 500')]
@@ -415,6 +436,7 @@ def register(device: Device, request: Request):
                  'version': device.version + 1}
         if not entry['enabled'] or any(previous.get(key) != entry[key] for key in ('ip', 'line', 'track', 'angle', 'lon', 'lat')):
             entry['zone_id'] = None
+            endurance.finish(connection, device.id, time.time(), '点位设置已变更')
             for cache in (LIVE, FROZEN, BASELINES, ARMED):
                 cache.pop(device.id, None)
         save(connection, 'devices', entry)
@@ -456,6 +478,8 @@ def remove(table: Literal['algorithms', 'devices'], key: str, request: Request):
         actor = current(connection, request, ADMIN)
         entry = find(connection, table, key)
         if table == 'devices':
+            if any(row['device'] == key for row in rows(connection, 'expenses')):
+                raise HTTPException(409, '终端存在支出凭据，请保留台账')
             if entry['enabled'] or entry.get('heartbeat') or any(row['device'] == key for row in rows(connection, 'trials')):
                 raise HTTPException(409, '仅可删除未使用且已停用的终端，已采集的终端请保留台账')
         else:
@@ -501,12 +525,14 @@ def publish(key: str, zone: Zone, request: Request):
             raise HTTPException(409, '两路图像不齐或时差超限')
         if device['version'] != zone.revision:
             raise HTTPException(409, '点位已变更，请重新采集')
+        endurance.finish(connection, key, time.time(), '核区版本已变更')
         device['version'] += 1
         device['zone_id'] = f"{key}-V{device['version']:02}"
         save(connection, 'zones', {**data, 'id': device['zone_id'], 'device': key, 'checks': checks,
                                    'clock': frame['clock'], 'offset': abs(frame['ir_ms'] - frame['rgb_ms']),
                                    'sizes': frame['sizes'],
-                                   'created': stamp(), 'author': actor['name'], 'source': frame['source']})
+                                   'created': datetime.now().astimezone().isoformat(timespec='milliseconds'),
+                                   'author': actor['name'], 'source': frame['source']})
         save(connection, 'devices', device)
         audit(connection, actor['name'], '核定防护图', device['zone_id'])
         ARMED.pop(key, None)
@@ -514,7 +540,11 @@ def publish(key: str, zone: Zone, request: Request):
     return {'id': device['zone_id']}
 
 
-def store_event(connection, device, zone, frame, point, kind, note, actor, automatic=False):
+def pre_roll(key, frame):
+    return [s for s in LIVE[key] if 0 <= frame['received'] - s['received'] < 8][-6:]
+
+
+def store_event(connection, device, zone, frame, point, kind, note, actor, automatic=False, window=None):
     key = device['id']
     location = research.locate(zone, point) if zone else {'area': '未核区'}
     paired = bool(zone and frame['ir'] and frame['rgb'] and abs(frame['rgb_ms'] - frame['ir_ms']) <= zone['sync'])
@@ -522,9 +552,8 @@ def store_event(connection, device, zone, frame, point, kind, note, actor, autom
     if not paired or kind == '遮挡或断流':
         level = '待复核'
     event_id = 'RS-' + datetime.now().strftime('%m%d-') + secrets.token_hex(3).upper()
-    history = [sample for sample in LIVE[key] if 0 <= frame['received'] - sample['received'] < 8][-6:]
-    if not history or history[-1]['id'] != frame['id']:
-        history = [frame]
+    history = window or pre_roll(key, frame)
+    anchor = next(i for i, s in enumerate(history) if s['id'] == frame['id'])
     for number, sample in enumerate(history):
         connection.execute('INSERT INTO evidence VALUES (?,?,?)', (event_id, number, json.dumps(sample)))
     data = {'id': event_id, 'device': key, 'name': device['name'], 'track': device['track'],
@@ -532,7 +561,7 @@ def store_event(connection, device, zone, frame, point, kind, note, actor, autom
             'created': stamp(), 'first': frame['received'], 'zone': zone['id'] if zone else '',
             'status': '待领取', 'owner': '', 'version': 1, 'result': '', 'cleared': False,
             'origin': '空场差分' if automatic else '人工登记', 'paired': paired,
-            'count': len(history), 'anchor': len(history) - 1, 'source': frame['source'],
+            'count': len(history), 'anchor': anchor, 'source': frame['source'],
             'log': [{'time':stamp(), 'actor':actor, 'action':'建档', 'note':note}]}
     save(connection, 'events', data)
     audit(connection, actor, '事件建档', event_id + ' · ' + key + ' · ' + level)
@@ -602,8 +631,18 @@ def capture(key: str, packet: Packet, request: Request):
         device.update(heartbeat=stamp(), rgb=bool(packet.rgb), ir=bool(packet.ir), source=frame['source'])
         save(connection, 'devices', device)
         queue.append(frame)
+        endurance.sample(connection, key, frame)
+        for token, pending in list(OBSERVATIONS.items()):
+            anchor = pending['frame']
+            age = frame['received'] - anchor['received']
+            if age > 120:
+                del OBSERVATIONS[token]
+            elif (token[1] == key and 0 < age < 12 and pending['revision'] == device['version']
+                  and pending['remaining'] and anchor['source'] == packet.source):
+                pending['window'].append(frame)
+                pending['remaining'] -= 1
         for event in rows(connection, 'events'):
-            if event['device'] == key and not event['cleared'] and event['count'] <= event['anchor'] + 8 and (
+            if event['device'] == key and event['zone'] == (device.get('zone_id') or '') and not event['cleared'] and event['count'] <= event['anchor'] + 8 and (
                     0 < frame['received'] - event['first'] < 12 and event['source'] == packet.source):
                 connection.execute('INSERT INTO evidence VALUES (?,?,?)',
                                    (event['id'], event['count'], json.dumps(frame)))
@@ -632,7 +671,8 @@ def observe(key: str, request: Request):
         actor = current(connection, request, DUTY + TECH)
         device = find(connection, 'devices', key)
         frame = require_frame(device)
-        OBSERVATIONS[(actor['name'], key)] = frame
+        OBSERVATIONS[(actor['name'], key)] = dict(frame=frame, window=pre_roll(key, frame),
+                                                  remaining=8, revision=device['version'])
         return {**frame, 'revision': device['version']}
 
 
@@ -684,13 +724,16 @@ def report(key: str, entry: Observation, request: Request):
         device = find(connection, 'devices', key)
         if entry.revision != device['version'] or any(not 0 <= value <= 1 for value in entry.point):
             raise HTTPException(409, '请刷新后重新确认点位与接触位置')
-        frame = OBSERVATIONS.get((actor['name'], key))
-        if not frame or frame['id'] != entry.frame_id or time.time() - frame['received'] > 120:
+        pending = OBSERVATIONS.get((actor['name'], key))
+        frame = pending and pending['frame']
+        if (not frame or frame['id'] != entry.frame_id or time.time() - frame['received'] > 120
+                or pending['revision'] != entry.revision or device.get('source') != frame['source']):
             raise HTTPException(409, '标注已过期或已提交，请重新选取')
         zone = find(connection, 'zones', device.get('zone_id'), False)
         if not frame['rgb']:
             raise HTTPException(400, '请在可见光通道标注接触位置')
-        record = store_event(connection, device, zone, frame, entry.point, entry.kind, entry.note, actor['name'])
+        record = store_event(connection, device, zone, frame, entry.point, entry.kind, entry.note,
+                             actor['name'], window=pending['window'])
         del OBSERVATIONS[(actor['name'], key)]
         return record
 
@@ -750,6 +793,8 @@ def transition(key: str, change: Action, request: Request):
             raise HTTPException(409, '事件已更新，请刷新后操作')
         name = actor['name']
         action = change.action
+        if change.work_seconds is not None and action not in ('复核', '补证'):
+            raise HTTPException(400, '仅复核或补证时可填写本次用时')
         if action == '领取' and not entry['owner']:
             entry.update(owner=name, status='复核中')
         elif action == '指派' and actor['role'] == 'admin':
@@ -777,7 +822,8 @@ def transition(key: str, change: Action, request: Request):
             raise HTTPException(409, '操作不符合当前事件状态')
         entry['version'] += 1
         note = ' · '.join(filter(None, [change.owner, change.result, change.note]))
-        entry['log'].append({'time': stamp(), 'actor': name, 'action': action, 'note': note})
+        entry['log'].append({'time': stamp(), 'actor': name, 'action': action, 'note': note,
+                             'work_seconds': change.work_seconds})
         save(connection, 'events', entry)
         audit(connection, name, action, key + ' · ' + note)
     return {'ok': True}
@@ -823,6 +869,101 @@ def video(clip_id: str, channel: Literal['rgb', 'ir'], request: Request):
         return Response(row[0], media_type='video/webm')
 
 
+class Expense(Input):
+    device: str
+    day: date
+    category: Literal['设备', '维护']
+    amount: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
+    reference: str = Field(min_length=1, max_length=80)
+    detail: str = Field(min_length=1, max_length=200)
+
+
+class Cancellation(Input):
+    reason: str = Field(min_length=1, max_length=200)
+
+
+@app.post('/api/expenses')
+def expense(data: Expense, request: Request):
+    with database(True) as connection:
+        actor = current(connection, request, ADMIN)
+        device = find(connection, 'devices', data.device)
+        if data.day > date.today():
+            raise HTTPException(400, '支出日期不能晚于今天')
+        if any(e['reference'] == data.reference and not e.get('void') for e in rows(connection, 'expenses')):
+            raise HTTPException(409, '凭据行号已登记，同一凭据多项支出请区分行号')
+        key = secrets.token_hex(8)
+        entry = dict(id=key, device=device['id'], name=device['name'], actor=actor['name'], created=stamp(),
+                     day=data.day.isoformat(), category=data.category, cents=int(data.amount * 100),
+                     reference=data.reference, detail=data.detail)
+        save(connection, 'expenses', entry)
+        audit(connection, actor['name'], '登记支出', key + ' · ' + data.device)
+    return {'id': key}
+
+
+@app.post('/api/expenses/{key}/void')
+def void_expense(key: str, data: Cancellation, request: Request):
+    with database(True) as connection:
+        actor = current(connection, request, ADMIN)
+        entry = find(connection, 'expenses', key)
+        if entry.get('void'):
+            raise HTTPException(409, '此记录已经作废')
+        entry['void'] = dict(actor=actor['name'], time=stamp(), reason=data.reason)
+        save(connection, 'expenses', entry)
+        audit(connection, actor['name'], '作废支出', key)
+    return {'ok': True}
+
+
+class Run(Input):
+    device: str
+    zone: str
+    label: str = Field(min_length=1, max_length=60)
+
+
+@app.post('/api/runs')
+def start_run(data: Run, request: Request):
+    with LOCK, database(True) as connection:
+        actor = current(connection, request, TECH)
+        device = find(connection, 'devices', data.device)
+        if data.zone != device.get('zone_id'):
+            raise HTTPException(409, '请刷新并重新确认防护图')
+        zone = find(connection, 'zones', data.zone)
+        frame = require_frame(device)
+        key = endurance.start(connection, data.device, zone, data.label, actor['name'], frame, time.time())
+        audit(connection, actor['name'], '开始连续观测', f'{data.label} · {data.zone} · {key}')
+    return {'id': key}
+
+
+@app.post('/api/runs/{key}/finish')
+def close_run(key: str, request: Request):
+    with database(True) as connection:
+        actor = current(connection, request, TECH)
+        row = connection.execute('SELECT * FROM runs WHERE id=? AND stopped IS NULL', (key,)).fetchone()
+        if not row:
+            raise HTTPException(409, '记录不存在或已结束')
+        endurance.finish(connection, row['device'], time.time(), actor['name'] + ' 手动结束')
+        audit(connection, actor['name'], '结束连续观测', key)
+    return {'ok': True}
+
+
+@app.get('/api/runs')
+def list_runs(request: Request, device: str, latest_detail: bool = False):
+    with database() as connection:
+        current(connection, request, ALL)
+        now = time.time()
+        records = connection.execute('SELECT * FROM runs WHERE device=? ORDER BY started DESC', (device,))
+        return [endurance.report(connection, row, now, latest_detail and i == 0) for i, row in enumerate(records)]
+
+
+@app.get('/api/runs/{key}')
+def run_details(key: str, request: Request):
+    with database() as connection:
+        current(connection, request, ALL)
+        row = connection.execute('SELECT * FROM runs WHERE id=?', (key,)).fetchone()
+        if not row:
+            raise HTTPException(404, '找不到连续观测记录')
+        return endurance.report(connection, row, time.time(), detail=True)
+
+
 def require_batch(connection, number):
     if connection.execute('SELECT COUNT(*) FROM batches').fetchone()[0] + 1 != number:
         raise HTTPException(409, '批次已切换，请刷新后核对')
@@ -864,6 +1005,18 @@ def truth(key: str, data: Truth, request: Request):
             raise HTTPException(409, '该试次不存在或已冻结')
         if not device.get('zone_id'):
             raise HTTPException(409, '先核定该点位的防护图')
+        event = find(connection, 'events', data.event_id) if data.event_id else None
+        if event and (event['device'] != data.device or event['zone'] != device['zone_id']):
+            raise HTTPException(409, '事件和本次试验的点位或防护图不同')
+        if data.clip_id:
+            zone = find(connection, 'zones', device['zone_id'])
+            clips = connection.execute('SELECT device,source,started,ended FROM recordings WHERE id=?',
+                                       (data.clip_id,)).fetchall()
+            if not clips or any(c['device'] != data.device or c['source'] != zone['source'] or
+                                c['started'] < datetime.fromisoformat(zone['created']).timestamp() for c in clips):
+                raise HTTPException(409, '请选择核区后由同一设备、同一采集源录制的原片')
+            if event and not any(c['started'] <= event['first'] <= c['ended'] for c in clips):
+                raise HTTPException(409, '原片未覆盖建档取样时刻，请核对关联')
         batch = rows(connection, 'trials')
         if any(t['zone'] != device['zone_id'] or t['window'] != data.window for t in batch):
             raise HTTPException(409, '本批次已锁定点位、防护图与匹配时间窗，不能混入其他条件')
@@ -884,6 +1037,8 @@ def scores(key: str, values: dict[str, Score], request: Request, batch: int = 1)
         if any(score.delay is not None and (entry['truth'] != '侵限' or score.delay > entry['window'])
                for score in values.values()):
             raise HTTPException(400, '仅在侵限且匹配时间窗内填写首告时延')
+        if any(s.issue and (s.delay is not None or entry['truth'] != '侵限') for s in values.values()):
+            raise HTTPException(400, '仅在真值为侵限且未命中时填写漏报原因')
         if any((s.release is not None and s.truncated) or
                (s.delay is None and (s.release is not None or s.truncated or s.repeats))
                for s in values.values()):

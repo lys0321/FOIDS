@@ -1,4 +1,6 @@
 const paths = {
+  pause:'M8 5v14M16 5v14', print:'M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6zM17 11h1',
+  back:'M19 12H5m6-6-6 6 6 6', next:'M5 12h14m-6-6 6 6-6 6',
   arrow: 'M4 12h16m-6-6 6 6-6 6', up: 'M5 19 19 5M6 5h13v13', chevron:'m6 9 6 6 6-6',
   watch:'M3 4h18v13H3zM8 21h8M12 17v4M6 11h3l2-4 3 7 2-3h2',
   lab:'M8 3h8m-6 0v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8',
@@ -81,13 +83,18 @@ export function modal(title,body,submit,caption='保存',wide=false) {
     if(!submit)return
     const form=event.target
     const save=$('button[type=submit]',form)
+    if(save.disabled)return
     save.disabled=true
     try{
       const values=Object.fromEntries(new FormData(form))
       await submit(values)
-      dialog.close()
-      await reload()
-      notify('操作已保存')
+      try{
+        await reload()
+        notify('操作已保存')
+      }catch{
+        notify('已保存，列表暂未更新，请刷新查看')
+      }
+      if(form.isConnected)dialog.close()
     }catch(problem){error(problem.message)}
     finally{save.disabled=false}
   }
