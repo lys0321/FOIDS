@@ -1,7 +1,7 @@
 import {$,all,esc,icon,button,tool,jump,img,role,guest,gate,heading,card,state,roles,table,actions,modal,api,field,tag,choice,summary,date,status,stationGate,exportCSV,opts} from './ui.js'
 import {eventsList,setupEvents,archive} from './events.js'
 export const opsPages={
-  agents:['chip','终端管理','资源管理'],locations:['pin','点位与防护图'], health:['signal','系统监控'],
+  health:['signal','运行总览','资源管理'],agents:['chip','终端管理'],locations:['pin','点位与防护图'],
   tasks:['tasks','任务与流程','值守业务'],reports:['chart','报表管理'],resources:['database','证据资源'],
   users:['user','账号与权限','系统配置'],audit:['log','操作审计'],settings:['tuning','基础配置']
 }
@@ -87,7 +87,7 @@ const auditFields=['时间','操作人','操作','详情']
 const logRow=entry=>[date(entry.timestamp),entry.actor,entry.action,entry.detail]
 actions.auditCSV=()=>exportCSV('操作审计',auditFields,state.data.audit.map(logRow))
 export function ops(canvas){
-  const {devices,events,audit,storage}=state.data
+  const {devices,events,audit}=state.data
   const page=state.page
   if(page==='agents')return agents(canvas)
   if(page==='users')return accounts(canvas)
@@ -97,9 +97,7 @@ export function ops(canvas){
   }
   if(page==='locations')canvas.innerHTML=heading('点位与防护图','按固定机位管理防护范围，复装或移位后需重新核定。',jump('#agents','终端台账','chip'))+
     card('登记点位',table(['点位','目标股道','经纬度','安装信息','生效版本','操作'],devices.map(device=>[esc(device.name),esc(device.track),esc(locationText(device)),esc(device.angle||'—'),esc(device.zone_id||'待核定'),button('editZones:'+device.id,'核区与历史','','text')]),'登记终端后将自动创建对应点位'))
-  if(page==='health')canvas.innerHTML=heading('系统监控','服务按新帧到达时间判断在线状态，超过 6 秒未收到画面即标为断流。',button('refresh','刷新状态','refresh'))+
-    stats([['signal','本地接口','可用'],['database','数据库',storage?(storage.db/1048576).toFixed(2)+' MB':'—'],['chip','磁盘可用',storage?(storage.free/1073741824).toFixed(1)+' GB':'—']])+
-    card('通道心跳',table(['终端','状态','RGB','IR','占用判定','最近心跳'],devices.map(device=>[esc(device.name),status(device),device.online&&device.rgb?'有帧':'—',device.online&&device.ir?'有帧':'—',device.armed?'已开启':'未开启',date(device.heartbeat)])))
+  if(page==='health')return healthDashboard(canvas)
   if(page==='audit')canvas.innerHTML=heading('操作审计','仅显示最近 500 条操作记录。',gate(role(),button('auditCSV','导出记录','down')))+
     (role()?card('操作日志',table(auditFields,audit.map(entry=>logRow(entry).map(value=>esc(value))))):card('操作日志','<div class="empty">仅管理员可查看</div>'))
   if(page==='reports')canvas.innerHTML=heading('报表管理','试验指标与值守事件独立统计。')+stats([['bell','已登记事件',events.length],['tasks','已归档',events.filter(row=>row.status==='已归档').length],['lab','已计分试次',state.data.trials.filter(row=>row.scores).length]])+
@@ -107,4 +105,40 @@ export function ops(canvas){
   if(page==='resources')canvas.innerHTML=heading('证据资源','按编号保存采样帧、历史防护图和复核记录。')+card('同步录像',archive(),jump('/lab#capture','新建录像','camera','text'))+card('采样证据',table(['事件编号','点位','防护图','采样帧数','来源','操作'],events.map(row=>[row.id,esc(row.name),esc(row.zone||'未核区'),row.count,esc(row.origin),button('event:'+row.id,'回看','','text')]),'暂无已留存的事件证据'))
   if(page==='settings')canvas.innerHTML=heading('基础配置','三个系统共用账号、点位、事件编号和防护图版本。')+card('运行配置',summary([['部署','本机服务'],['会话有效期','8 小时'],['时间依据','浏览器画面取样'],['默认测试方案',state.data.default.algorithm],['防护图','逐点核定 · 版本留存'],['存储','SQLite · 本地']]))+
     card('管理入口',`<div class="padded row">${jump('/lab#algorithms','算法与默认方案','chip')}${jump('#users','权限设置','user')}${jump('/lab#zones','防护图与时差容限','zone')}</div>`)
+}
+function healthDashboard(canvas){
+  const {devices,service,events,storage,recordings,trials,time}=state.data
+  const hours=Math.floor(service.uptime/3600)
+  const minutes=Math.floor(service.uptime/60)%60
+  const linked=devices.filter(d=>d.online)
+  const good=devices.filter(d=>d.quality==='配对通过')
+  const open=events.filter(e=>e.status!=='已归档')
+  const counter=n=>guest()?'—':n
+  const resources=storage?`<div class="disk"><span>数据库　${(storage.db/1048576).toFixed(2)} MB</span><span>可用空间　${(storage.free/1073741824).toFixed(1)} GB</span>
+    <progress value="${storage.total-storage.free}" max="${storage.total}" aria-label="磁盘已用空间"></progress></div>`:''
+  const rows=devices.map(d=>{
+    const line=d.samples.map(v=>`<i title="${v===null?'单路':v.toFixed(1)+' ms'}" class="${v===null?'gap':!d.zone?'pending':v>d.zone.sync?'late':'pass'}"></i>`).join('')
+    const quality=tag(d.quality,d.quality==='配对通过'?'green':['已断流','时差超限'].includes(d.quality)?'red':'amber')
+    const action=d.online&&!d.zone?'editZones':'openLab'
+    return [button('detail:'+d.id,d.name,'','text'),quality,`<div class="sample-track">${line}</div>`,
+      d.passed!=null&&d.samples.length?d.passed+' / '+d.samples.length:'—',d.offset!=null?d.offset.toFixed(1)+' ms':'—',
+      d.armed?tag('已启动','green'):d.baseline?'空场已采':'未启动',d.online?d.age.toFixed(1)+' 秒前':date(d.heartbeat),
+      button(action+':'+d.id,action==='editZones'?'核定区域':'采集管理','up','text')]
+  })
+  const next=!devices.length?['/ops#agents','登记首台终端']:!linked.length?['/lab#capture','接入采集']:!good.length?['/lab#zones','核查双路配对']:['/watch#live','进入值守']
+  const checklist=[
+    ['chip','采集终端','登记位置、股道与机位',devices.length,'#agents'],
+    ['zone','防护图','核对最新版本与独立测点',devices.filter(d=>d.zone).length,'#locations'],
+    ['tasks','未归档任务','领取、复核与清空确认',open.length,'#tasks'],
+    ['database','现场录像','按录制批次回放双路画面',new Set(recordings.map(c=>c.id)).size,'#resources'],
+    ['lab','本批已计分','查看三种方法同场结果',trials.filter(t=>t.scores).length,'/lab#results']
+  ]
+  canvas.innerHTML=heading('运行总览','每 3 秒更新一次，超过 6 秒未收到新帧标记为断流。',tag('更新于 '+date(time).slice(-8))+gate(!guest(),jump(next[0],next[1],'arrow','primary')))+
+    `<div class="ops-top"><section class="ops-hero"><div><span class="online-chip"><i></i>本机服务已连接　/　v${service.version}</span><h2>双光感知工作台</h2><p>已连续运行 ${hours} 小时 ${minutes} 分钟</p></div><img src="${img(5)}" alt="感知盒结构概念图"></section>
+    ${stats([['signal','在线终端',counter(linked.length)],['link','当前配对通过',counter(good.length)],['tasks','待领取',counter(open.filter(e=>!e.owner).length)]])}</div>`+
+    card('双路采集状态',rows.length?table(['点位','状态','最近 16 组取样','通过 / 取样','最新时差','占用判定','最后心跳','操作'],rows):
+      `<div class="health-empty">${icon('camera')}<div><h3>${guest()?'访客未接入现场数据':'尚无终端'}</h3><p>${guest()?'使用已授权账号查看采集状态与现场记录。':'登记终端后连接相机，这里将显示各点位的实时配对情况。'}</p></div>${guest()?jump('/lab#zones','练习核区','zone'):gate(role(),jump('#agents','登记终端','plus'))}</div>`,
+      '<div class="track-key"><span class="pass">通过</span><span class="late">超限</span><span class="gap">单路</span><span class="pending">未核区</span></div>','below')+
+    `<div class="ops-flow below">${card('值守与试验',`<div class="work-links">${checklist.map(([key,title,hint,n,url])=>`<a href="${url}">${icon(key)}<b>${title}</b><span>${hint}</span><strong>${counter(n)}</strong>${icon('up')}</a>`).join('')}</div>`)}
+    ${card('运行环境',`<div class="env-info">${[['应用服务','本机回环'],['SQLite','读取正常'],['采样时标','浏览器端'],['存储目录','本机工作台']].map(([k,v])=>`<div><span>${k}</span><b>${v}</b></div>`).join('')}${resources}</div>`,jump('#settings','配置','tuning','text'))}</div>`
 }

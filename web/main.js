@@ -40,7 +40,7 @@ function portal(){
         </form>`:`<div class="system-links">${systemLinks()}</div>${button('logout','退出登录','exit','text')}`}
       </div>
     </div>
-    <footer><span>郑州大学　/　计算机与人工智能学院</span><span>RAIL SENTINEL　·　LOCAL</span></footer></div>`
+    <footer><a class="online-chip" href="/ops#health"><i></i>本机服务已连接　v${state.data.service.version}</a><span>郑州大学　/　计算机与人工智能学院</span></footer></div>`
   if(!guest())return
   $('#login').onsubmit=async event=>{
     event.preventDefault()
@@ -63,7 +63,7 @@ function render(){
   state.page=Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):Object.keys(pages)[0]
   document.title=pages[state.page][1]+' · '+systems[system]+' | 轨界哨兵'
   const navigation=Object.entries(pages).map(([key,[symbol,label,group]])=>
-    `${group?`<small class="group">${group}</small>`:''}<a class="${key===state.page?'active':''}" href="#${key}">${icon(symbol)}<span>${label}</span></a>`).join('')
+    `${group?`<small class="group">${group}</small>`:''}<a ${key===state.page?'aria-current="page"':''} class="${key===state.page?'active':''}" href="#${key}">${icon(symbol)}<span>${label}</span></a>`).join('')
   const title=`${brand}<span class="system-title">${systems[system]}</span>`
   const tools=`<div class="tools">${system==='watch'?`<time>${time()}</time>`:tool('find','搜索功能','search')}${tool('refresh','重新加载','refresh')}${tool('full','全屏','full')}${button('switch','切换系统','apps','switch')}${account()}</div>`
   if(system==='ops'){
@@ -76,20 +76,33 @@ function render(){
   build($('#canvas'))
   const station=$('#station')
   if(station)station.onchange=()=>{state.device=station.value;localStorage.setItem('station',station.value);render()}
-  if(!guest() && ((system==='watch'&&['overview','events'].includes(state.page))||system==='ops'&&state.page==='tasks')){
+  const realtime=system==='ops'&&state.page==='health'
+  if(realtime||(!guest()&&((system==='watch'&&['overview','events'].includes(state.page))||system==='ops'&&state.page==='tasks'))){
+    let pending=false
+    const signature=()=>JSON.stringify([state.data.user,state.data.devices.map(row=>[row.id,row.version,row.quality,row.baseline,row.armed]),state.data.events])
+    const canvas=$('#canvas')
     state.poll=setInterval(async()=>{
-      if(dialog.open||document.hidden||document.activeElement.matches('input,select,textarea'))return
-      const before=JSON.stringify([state.data.devices.map(row=>[row.version,row.online,row.armed]),state.data.events])
+      if(pending||dialog.open||document.hidden||document.activeElement.matches('input,select,textarea'))return
+      const before=signature()
+      pending=true
       try{
-        await sync()
-        if(before!==JSON.stringify([state.data.devices.map(row=>[row.version,row.online,row.armed]),state.data.events])&&!dialog.open)render()
-      }catch{notify('服务连接中断，请刷新核查')}
-    },3500)
+        const data=await api('state')
+        if(canvas!==$('#canvas')||dialog.open||canvas?.querySelector('.navigating'))return
+        state.data=data
+        if(!site())state.device=data.devices[0]?.id||''
+        if(realtime||before!==signature())render()
+      }catch{$('#outage').hidden=false}
+      finally{pending=false}
+    },3000)
   }
 }
 Object.assign(actions,{
   close:()=>dialog.close(),
-  refresh:reload,
+  refresh:async()=>{
+    if(!state.capturing)return reload()
+    await sync()
+    notify('已更新点位信息，采集继续')
+  },
   choose:key=>{
     destination=key
     all('.access-tabs button').forEach(tab=>tab.classList.toggle('active',tab.dataset.act==='choose:'+key))
@@ -118,8 +131,57 @@ document.addEventListener('click',async event=>{
   const [action,...args]=target.dataset.act.split(':')
   try{await actions[action](...args)}catch(problem){error(problem.message)}
 })
-window.addEventListener('hashchange',()=>{dialog.close();render();window.scrollTo(0,0)})
+let navigation=0
+window.addEventListener('hashchange',async()=>{
+  const token=++navigation
+  dialog.close()
+  clearInterval(state.poll)
+  state.cleanup()
+  state.cleanup=()=>{}
+  const canvas=$('#canvas')
+  if(canvas)canvas.innerHTML='<div class="empty navigating">正在同步最新记录…</div>'
+  try{
+    const data=await api('state')
+    if(navigation!==token)return
+    state.data=data
+    if(!site())state.device=data.devices[0]?.id||''
+    render()
+    window.scrollTo(0,0)
+  }catch{$('#outage').hidden=false}
+})
+window.addEventListener('pageshow',event=>{if(event.persisted)reload().catch(()=>$('#outage').hidden=false)})
 window.addEventListener('pagehide',()=>state.cleanup())
 setInterval(()=>{if($('time'))$('time').textContent=time()},1000)
+document.addEventListener('keydown',event=>{
+  if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'&&system&&!dialog.open){
+    event.preventDefault()
+    actions.find()
+  }
+})
+document.addEventListener('click',event=>{
+  const link=event.target.closest('a')
+  if(state.capturing&&link&&!link.download&&link.target!=='_blank'&&link.origin===location.origin){
+    event.preventDefault()
+    window.open(link.href,'_blank','noopener')
+  }
+},true)
+let probing=false
+async function heartbeat(){
+  if(probing||document.hidden)return
+  probing=true
+  const banner=$('#outage')
+  try{
+    const report=await api('health')
+    if(report.service!=='rail-sentinel')throw Error()
+    if(!banner.hidden&&!dialog.open&&!state.capturing){
+      await reload()
+      notify('本机服务已恢复，请重新核实采集状态')
+    }
+    banner.hidden=true
+  }catch{banner.hidden=false}
+  finally{probing=false}
+}
+setInterval(heartbeat,5000)
+document.addEventListener('visibilitychange',heartbeat)
 state.render=render
-reload().catch(problem=>{root.innerHTML=`<div class="boot">连接服务失败：${esc(problem.message)}${button('refresh','重试')}</div>`})
+reload().catch(problem=>{$('#outage').hidden=false;root.innerHTML=`<div class="boot">连接服务失败：${esc(problem.message)}${button('refresh','重试')}</div>`})

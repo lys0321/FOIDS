@@ -3,14 +3,30 @@ let streams=[],timer,run=0
 let linked='',originId='',recorders=[],recordTimer,saving=false
 const video=channel=>$('#camera-'+channel)
 const channels=['rgb','ir']
+const timing=new Map()
+function monitorFrames(player){
+  if(!player.requestVideoFrameCallback)return
+  const record={presented:0,used:0}
+  const tick=(now,meta)=>{
+    record.presented=meta.presentationTime || now
+    record.id=player.requestVideoFrameCallback(tick)
+  }
+  record.id=player.requestVideoFrameCallback(tick)
+  timing.set(player,record)
+}
 export function stop(){
   if(recorders.length)finishRecording()
   run++
   clearTimeout(timer)
+  for(const [player,record] of timing)player.cancelVideoFrameCallback(record.id)
+  timing.clear()
+  state.capturing=false
   for(const stream of streams)stream.getTracks().forEach(track=>track.stop())
+  for(const channel of channels)if(video(channel))video(channel).srcObject=null
   streams=[]
   linked=''
   if($('#capture-state'))$('#capture-state').textContent='采集已停止'
+  if($('#detector'))$('#detector').innerHTML=detector()
 }
 window.addEventListener('pagehide',stop)
 function feedback(message){
@@ -22,7 +38,10 @@ function snapshot(channel){
   const canvas=document.createElement('canvas')
   canvas.width=Math.min(960,player.videoWidth)
   canvas.height=Math.round(player.videoHeight*canvas.width/player.videoWidth)
-  const timestamp=performance.timeOrigin+performance.now()
+  const record=timing.get(player)
+  if(record&&(!record.presented||record.used===record.presented||performance.now()-record.presented>1800))return ['',0]
+  const timestamp=performance.timeOrigin+(record?.presented??performance.now())
+  if(record)record.used=record.presented
   canvas.getContext('2d').drawImage(player,0,0,canvas.width,canvas.height)
   return [canvas.toDataURL('image/jpeg',.88).split(',')[1],timestamp]
 }
@@ -47,6 +66,7 @@ actions.connect=async()=>{
   channels.forEach(channel=>video(channel).srcObject=null)
   const token=run
   linked=site().id
+  state.capturing=true
   const stationId=linked
   const labels=['-','-']
   try{
@@ -59,24 +79,39 @@ actions.connect=async()=>{
       const track=stream.getVideoTracks()[0]
       labels[position]=(track.getSettings().deviceId||track.label).slice(0,24)
       player.srcObject=stream
+      monitorFrames(player)
       await player.play()
     }
     if(labels[0]===labels[1])throw Error('两路不能使用同一视频输入')
     if(token!==run)return
     originId='USB:'+labels.join('/')
+    let lastFresh=performance.now()
+    const clock=timing.size===streams.length?'浏览器呈现':'浏览器取样'
     const send=async()=>{
       if(token!==run)return
       try{
         const [rgb,rgb_ms]=snapshot('rgb'),[ir,ir_ms]=snapshot('ir')
-        if(!rgb&&!ir)throw Error('采集通道已断开')
-        await api('capture/'+stationId,{rgb,ir,rgb_ms,ir_ms,source:originId})
+        if(!rgb&&!ir){
+          if(performance.now()-lastFresh>6000)throw Error('连续 6 秒没有新帧，请检查窗口可见性和输入后重新连接')
+          feedback('等待新的画面帧，请保持采集窗口可见')
+          timer=setTimeout(send,250)
+          return
+        }
+        lastFresh=performance.now()
+        const {status}=await api('capture/'+stationId,{rgb,ir,rgb_ms,ir_ms,source:originId,clock})
         if(token!==run)return
-        feedback('正在取样 · '+stationId+'　'+(ir&&rgb?'双路 Δt '+Math.abs(rgb_ms-ir_ms).toFixed(1)+' ms':'单路可用'))
+        if(site()?.id===stationId){
+          const changed=['armed','baseline','online','quality','zone_id'].some(k=>site()[k]!==status[k])
+          Object.assign(site(),status)
+          if(changed&&$('#detector'))$('#detector').innerHTML=detector()
+        }
+        feedback(stationId+' · '+clock+'　'+(ir&&rgb?'双路 Δt '+Math.abs(rgb_ms-ir_ms).toFixed(1)+' ms':rgb?'缺少热像新帧':'缺少可见光新帧'))
         timer=setTimeout(send,700)
       }catch(problem){if(token===run){stop();feedback(problem.message)}}
     }
     await send()
   }catch(problem){
+    if(token!==run)return
     stop()
     feedback(problem.message)
     throw problem
@@ -91,7 +126,8 @@ actions.sensor=async action=>{
   notify('采集设置已更新')
 }
 function detector(){
-  return `<div class="row">${tag(site()?.baseline?'已采空场':'空场未采集')}${tag(site()?.armed?'判定已启动':'判定未启动',site()?.armed?'green':'')}</div>
+  const active=site()?.armed&&site()?.online
+  return `<div class="row">${tag(site()?.zone_id||'未核区')}${tag(site()?.baseline?'已采空场':'空场未采集')}${tag(active?'判定已启动':'判定未启动',active?'green':'')}</div>
    <p>先核定双光防护图，确认区域清空后固定可见光参考帧。持续占用采用差分候选和底部中心估计，结果需人工复核。</p>
    <div class="row">${gate(role('engineer'),button('sensor:baseline','采集空场','camera')+button(site()?.armed?'sensor:stop':'sensor:arm',site()?.armed?'暂停判定':'启动判定','signal','primary'))}</div>`
 }
@@ -101,7 +137,7 @@ export function capture(canvas){
     <div class="monitor"><div class="blank">${icon('camera')}等待授权接入</div><video id="camera-${channel}" muted playsinline></video></div></div>`).join('')}</div>
     <div class="connect-bar panel"><span id="capture-state">未采集 · 仅在主动授权后使用相机</span><div class="row">${site()?gate(role('engineer'),button('discover','扫描输入','refresh')+button('connect','开始采集','play','primary')+button('record','录制 30 秒','camera')+button('stopCamera','停止采集')):stationGate()}</div></div>
     <div class="split-cards">${card('持续占用支路','<div class="padded" id="detector">'+detector()+'</div>')}
-    ${card('同步与留证',`<div class="padded"><p>时间以浏览器读取帧为准，非传感器曝光时刻。事件自动留存前后 JPEG 取样。需要视频时点击录制，保持本页打开，结束后在「运维管理 → 证据资源」回看。</p><div class="row"><a class="btn" target="_blank" href="/lab#zones">新窗口核区 ${icon('up')}</a><a class="btn" target="_blank" href="/watch#live">新窗口值守 ${icon('up')}</a></div></div>`)}</div>`
+    ${card('同步与留证',`<div class="padded"><p>优先使用浏览器帧呈现时间。取样时差不代表硬件曝光时差。保持窗口可见，另开窗口核区或值守，录像保存在运维系统的证据资源中。</p><div class="row"><a class="btn" target="_blank" href="/lab#zones">新窗口核区 ${icon('up')}</a><a class="btn" target="_blank" href="/watch#live">新窗口值守 ${icon('up')}</a></div></div>`)}</div>`
   state.cleanup=stop
   if($('#station'))$('#station').addEventListener('change',stop)
 }

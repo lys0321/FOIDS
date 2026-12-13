@@ -1,4 +1,4 @@
-import {$,esc,button,tag,role,guest,api,state,modal,dialog,table,actions,summary,choice,date,marks,frameImage,gate,exportCSV} from './ui.js'
+import {$,esc,button,tag,role,guest,api,state,modal,dialog,table,actions,summary,choice,date,marks,frameImage,gate,exportCSV,download} from './ui.js'
 
 const severity = level => tag(level,level==='核心区告警'?'red':'amber')
 const columns=['事件编号','点位 / 股道','事件等级','对象','防护图','建档时间','负责人','进度']
@@ -14,11 +14,15 @@ export function eventsTable(entries,small=false){
 export function eventsList(){
   return `<div class="filter"><input id="event-text" type="search" placeholder="事件编号、点位、股道或负责人"><select aria-label="事件状态" id="event-status"><option>全部状态</option>${['待领取','复核中','待补证','待清空确认','待归档','已归档'].map(name=>`<option>${name}</option>`).join('')}</select>${button('mine','我的任务','user')}${button('exportEvents','导出清单','down')}</div><div id="event-table"></div>`
 }
-let showing=[]
+let showing=[],mine=false,search='',statusFilter=0
 export function setupEvents(){
   const query=$('#event-text'), filter=$('#event-status')
-  let mine=false
+  query.value=search
+  filter.selectedIndex=statusFilter
+  $('[data-act=mine]').classList.toggle('active',mine)
   function update(){
+    search=query.value
+    statusFilter=filter.selectedIndex
     showing=state.data.events.filter(row=>(!mine||row.owner===state.data.user.name)&&
       [row.id,row.track,row.name,row.owner].join(' ').toLowerCase().includes(query.value.trim().toLowerCase())&&
       (filter.selectedIndex===0||filter.value===row.status))
@@ -30,6 +34,12 @@ export function setupEvents(){
   update()
 }
 actions.exportEvents=()=>exportCSV('事件',columns,showing.map(row=>[row.id,row.name+' / '+row.track,row.level,row.kind,row.zone,row.created,row.owner,row.status]))
+actions.bundle=async id=>{
+  const control=$('[data-act="bundle:'+id+'"]')
+  control.disabled=true
+  try{download(id+'.zip',await api('package/'+id,{}))}
+  finally{control.disabled=false}
+}
 actions.event=async id=>{
   const entry=state.data.events.find(item=>item.id===id)
   const mine=entry.owner===state.data.user.name
@@ -45,7 +55,7 @@ actions.event=async id=>{
   const body=`<div class="row">${severity(entry.level)}${tag(entry.status)}<b>${esc(entry.name)} · ${esc(entry.track)}</b><small>${esc(entry.origin)}</small></div>
     <div class="pair" id="proof"></div><div class="row"><span id="proof-label"></span><input style="flex:1" type="range" min="0" max="${entry.count-1}" value="${entry.anchor}" id="proof-index" aria-label="证据帧">${button('anchor','建档帧','time')}</div>
     ${summary([['区域版本',entry.zone||'未核区'],['接触位置',entry.location.area+(entry.zone?' · '+entry.location.x+' / '+entry.location.y+' m':'')],['配对时差',entry.paired?'在容限内':'未验证或超限'],['首帧取样',new Date(entry.first*1000).toLocaleString()],['负责人',entry.owner||'待分派'],['对象',entry.kind]])}
-    ${recordings.length?button('replay:'+recordings[0].id,'查看同期录像','play'):'<p>无同期录像，当前为事件取样帧。</p>'}<h3>处理记录</h3><div class="history">${entry.log.map(log=>`<p>${esc(date(log.time))}　<b>${esc(log.actor)} · ${esc(log.action)}</b>　${esc(log.note)}</p>`).join('')}</div>`
+    <div class="row evidence-actions">${role('reviewer','engineer')?button('bundle:'+id,'导出证据包','down'):''}${recordings.length?button('replay:'+recordings[0].id,'查看同期录像','play'):'<p>无同期录像，当前为事件取样帧。</p>'}</div><h3>处理记录</h3><div class="history">${entry.log.map(log=>`<p>${esc(date(log.time))}　<b>${esc(log.actor)} · ${esc(log.action)}</b>　${esc(log.note)}</p>`).join('')}</div>`
   const canEdit=entry.status!=='已归档'&&controls.length
   modal('事件追溯　'+id,body+(canEdit?`<div class="fields">${choice('action','处理动作',controls)}<div id="choice"></div></div><label id="note-field">说明<textarea name="note" maxlength="500" rows="2"></textarea></label>`:''),
     canEdit?values=>api('actions/'+id,{...values,version:entry.version}):null,'确认提交',true)
@@ -53,10 +63,16 @@ actions.event=async id=>{
   const zone=state.data.zones.find(item=>item.id===entry.zone)
   async function show(){
     const seq=range.value
-    const frame=await api('evidence/'+id+'/'+seq)
+    $('#proof-label').textContent='加载中…'
+    $('#proof').replaceChildren()
+    const frame=await api('evidence/'+id+'/'+seq).catch(problem=>{
+      if(range===$('#proof-index')&&seq===range.value)$('#proof-label').textContent=problem.message
+    })
+    if(!frame)return
     if(range!==$('#proof-index')||seq!==range.value)return
     $('#proof').innerHTML=['rgb','ir'].map(channel=>`<div class="picture">${frameImage(frame,channel)}${frame[channel]?marks(zone?.[channel]||[],null,Number(seq)===entry.anchor&&channel==='rgb'?entry.point:null):''}</div>`).join('')
-    $('#proof-label').textContent=`取样 ${Number(seq)+1}/${entry.count}　${new Date(frame.received*1000).toLocaleTimeString()}`
+    const delta=frame.ir&&frame.rgb?Math.abs(frame.rgb_ms-frame.ir_ms).toFixed(1)+' ms':'单路'
+    $('#proof-label').textContent=`${Number(seq)===entry.anchor?'建档帧':'取样'} ${Number(seq)+1}/${entry.count}　${(frame.received-entry.first).toFixed(2)} s　${delta}`
   }
   range.oninput=show
   actions.anchor=()=>{range.value=entry.anchor;show()}

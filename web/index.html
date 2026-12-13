@@ -8,11 +8,13 @@
   <link rel="icon" href="/web/media/image6.png">
   <link rel="stylesheet" href="/web/base.css">
   <link rel="stylesheet" href="/web/systems.css">
+  <link rel="stylesheet" href="/web/precision.css">
   <script type="module" src="/web/main.js"></script>
 </head>
 <body>
+  <div id="outage" role="alert" hidden>本机服务连接中断，页面数据已停止更新。请双击“启动工作台”，恢复后自动重连。</div>
   <main id="app"><div class="boot"><img src="/web/media/image6.png" alt=""><b>轨界哨兵</b><span>正在连接本机服务…</span></div></main>
-  <dialog id="modal"></dialog>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
   <output id="toast" role="status" hidden></output>
 </body>
 </html>

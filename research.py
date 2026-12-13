@@ -57,19 +57,29 @@ def project(transform, point):
 
 def validate_zone(zone):
     checks = {}
+    measured = [dict(east=zone['east'], north=zone['north'], rgb=zone['rgb_check'], ir=zone['ir_check']),
+                *zone.get('extra_points', [])]
+    if len(measured) not in (1, 3):
+        raise HTTPException(400, '请选用单点或近、中、远三点检核')
+    if len(measured) == 3 and not (0 <= measured[0]['north'] < measured[1]['north'] < measured[2]['north'] <= zone['depth']):
+        raise HTTPException(400, '沿 D→A 依次填写近、中、远三个实测纵距，不能超出防护纵深')
     for channel in ('rgb', 'ir'):
         transform = matrix(zone[channel], zone['width'], zone['depth'])
-        check = zone[channel + '_check']
-        if any(not 0 <= val <= 1 for val in check):
-            raise HTTPException(400, '请标记独立检核点')
-        if any(math.dist(check, point) < 0.003 for point in zone[channel]):
-            raise HTTPException(400, '独立检核点不得复用控制点')
-        position = project(transform, check)
-        delta = position - np.array([zone['east'], zone['north']])
-        checks[channel] = {'plane': round(float(np.linalg.norm(delta)), 4),
-                           'lateral': round(abs(float(delta[0])), 4)}
-        if checks[channel]['plane'] > zone['limit']:
-            raise HTTPException(400, '检核点残差超过本点位设定的容限，请重新核区')
+        used = list(zone[channel])
+        points = []
+        for i, point in enumerate(measured):
+            check = point[channel]
+            label = channel.upper() + ' / ' + 'PQR'[i]
+            if any(not 0 <= val <= 1 for val in check) or any(math.dist(check, p) < .003 for p in used):
+                raise HTTPException(400, label + ' 需在画面内单独标记，不得复用已有点')
+            used.append(check)
+            delta = project(transform, check) - np.array([point['east'], point['north']])
+            residual = float(np.linalg.norm(delta))
+            if residual > zone['limit']:
+                raise HTTPException(400, f"{label} 平面残差 {residual:.4f} m，超过容限 {zone['limit']} m")
+            points.append({'plane': round(residual, 4), 'lateral': round(abs(float(delta[0])), 4)})
+        checks[channel] = {'plane': max(p['plane'] for p in points),
+                           'lateral': max(p['lateral'] for p in points), 'points': points}
     return checks
 
 
@@ -145,6 +155,9 @@ def summarize(trials):
             scores = [trial['scores'][mode] for trial in records]
             delays = sorted(score['delay'] for score in scores if score['delay'] is not None)
             hits = len(delays)
+            negatives = len(records) - positives
+            negative_fp = sum(t['truth'] == '未侵限' and t['scores'][mode]['false'] > 0 for t in records)
+            releases = sorted(s['release'] for s in scores if s.get('release') is not None)
             hours = sum(trial['seconds'] for trial in records) / 3600
             false = sum(score['false'] for score in scores)
             interval = None
@@ -156,6 +169,11 @@ def summarize(trials):
                 interval = [round(100 * (center + sign * radius) / (1 + critical**2 / positives), 1)
                             for sign in (-1, 1)]
             rows.append({'mode': mode, 'light': light, 'eligible': len(records), 'positives': positives,
+                         'negatives': negatives, 'negative_fp': negative_fp, 'misses': positives - hits,
+                         'repeats': sum(s.get('repeats', 0) for s in scores),
+                         'truncated': sum(s.get('truncated', False) for s in scores),
+                         'release_n': len(releases), 'early': sum(d < 0 for d in releases),
+                         'release': median(releases) if releases else None,
                          'hits': hits, 'false': false, 'interval': interval, 'hours': hours,
                          'rate': round(false / hours, 3) if hours else None,
                          'median': median(delays) if hits else None,

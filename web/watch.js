@@ -1,6 +1,8 @@
 import {$,esc,icon,tag,button,tool,jump,card,heading,station,stationGate,img,site,state,role,guest,gate,api,actions,modal,marks,frameImage,pointXY,choice,summary,opts,notify} from './ui.js'
 import {eventsList,setupEvents,eventsTable} from './events.js'
 
+import {groundPlan} from './plan.js'
+let view='plan'
 export const watchPages={overview:['apps','综合态势'],live:['camera','双光值守'],events:['bell','事件追溯'],training:['play','模拟训练']}
 const sceneNames=['并行股道','站台邻线','夜间检修']
 let scene=0
@@ -53,14 +55,14 @@ function pair(frame,zone){
   return ['rgb','ir'].map(channel=>`<div class="picture">${frameImage(frame,channel)}${zone&&frame?.[channel]?marks(zone[channel]):''}<span class="caption">${channel==='rgb'?'RGB · 可见光':'IR · 热像'}</span></div>`).join('')
 }
 function feedStats(frame){
-  return summary([['时源',frame?'浏览器取样':'—'],['两路时差',frame?.ir&&frame.rgb?Math.abs(frame.ir_ms-frame.rgb_ms).toFixed(1)+' ms':'—'],['核区版本',frame?.zone?.id||site()?.zone_id||'未核定'],['持续占用',frame?.armed?'已启用':'未启用']])
+  return summary([['时源',frame?.clock||'—'],['两路时差',frame?.ir&&frame.rgb?Math.abs(frame.ir_ms-frame.rgb_ms).toFixed(1)+' ms':'—'],['核区版本',frame?.zone?.id||site()?.zone_id||'未核定'],['持续占用',frame?.armed?'已启用':'未启用']])
 }
-function offsetChart(frames){
+function offsetChart(frames,limit){
   const valid=frames.filter(value=>value!==null)
   if(!valid.length)return '<div class="empty">接入同一终端的两路画面后，显示最近 16 组取样时差。</div>'
   const peak=Math.max(1,...valid)
   return `<div class="delta"><div>峰值 <b>${peak===1?Math.max(...valid):peak} ms</b><small>有效配对 ${valid.length} / ${frames.length}</small></div>
-   <div class="bars">${frames.map(value=>`<span title="${value===null?'缺路':value+' ms'}"><i style="height:${value===null?0:Math.max(3,value/peak*100)}%"></i></span>`).join('')}</div></div>`
+   <div class="bars">${frames.map(value=>`<span class="${value==null?'no-frame':limit&&value>limit?'over':''}" title="${value===null?'缺路':value+' ms'}"><i style="height:${value===null?0:Math.max(3,value/peak*100)}%"></i></span>`).join('')}</div></div>`
 }
 function connect(){
   if(!site()||guest())return
@@ -74,11 +76,20 @@ function connect(){
       const frame=await api('live/'+device.id)
       if(stopped)return
       output.innerHTML=pair(frame,frame.zone)
-      if($('#offsets'))$('#offsets').innerHTML=offsetChart(frame.offsets)
+      for(const picture of output.querySelectorAll('.picture')){
+        const image=picture.querySelector('img')
+        if(!image)continue
+        const overlay=document.createElement('div')
+        overlay.className='fitted-frame'
+        for(const child of [...picture.children])if(!child.matches('.caption'))overlay.append(child)
+        overlay.style.setProperty('--frame-height',picture.clientHeight+'px')
+        picture.append(overlay)
+      }
+      if($('#offsets'))$('#offsets').innerHTML=offsetChart(frame.offsets,frame.zone?.sync)
       if($('#feed-stats'))$('#feed-stats').innerHTML=feedStats(frame)
       const dual=frame.ir&&frame.rgb
       const offset=Math.abs(frame.ir_ms-frame.rgb_ms)
-      $('#feed-state').innerHTML=!dual?tag('单路可用','amber'):frame.zone&&offset>frame.zone.sync?tag('时差超限','red'):tag('双路取样','green')
+      $('#feed-state').innerHTML=!dual?tag('单路可用','amber'):frame.zone&&offset>frame.zone.sync?tag('时差超限','red'):frame.zone?tag('配对通过','green'):tag('双路 · 未核区','amber')
     }catch{
       if(stopped)return
       output.innerHTML=pair(null,null)
@@ -97,24 +108,43 @@ function connect(){
   tick()
   state.cleanup=()=>{stopped=true;clearTimeout(timeout)}
 }
+const sceneGoals=[
+  ['邻线通过','近界折返','脚点与区属','相邻股道'],
+  ['站台通行','界外通过','邻线误报','站台边缘'],
+  ['弱光作业','越界停留','双光互补','检修通道']
+]
+function brief(){
+  const [scenario,route,target]=sceneGoals[scene]
+  return `<div class="meters scenario">${[['rails','场景',scenario,'#training'],['play','演练动作',route,'#training'],['scan','复核重点',target,'/lab#zones'],['chart','主试计划','10 m · 30 次','/lab#trials']].map(([key,label,val,url])=>
+    `<a href="${url}">${icon(key)}<div><small>${label}</small><b>${val}</b></div>${icon('up')}</a>`).join('')}</div>`
+}
+function pointSteps(d){
+  const steps=[['chip','终端登记','/ops#agents',d?.enabled],['camera','双路采集','/lab#capture',d?.online&&d.rgb&&d.ir],['zone','防护图','/lab#zones',d?.zone],['signal','占用判定','/lab#capture',d?.armed]]
+  return `<div class="steps">${steps.map(([key,label,url,ok])=>`<a class="${ok?'ready':''}" href="${url}">${icon(key)}<span>${label}</span></a>`).join('')}</div>`
+}
+actions.mapView=mode=>{view=mode;state.render()}
 function overview(canvas){
   const {devices,events}=state.data
   const total=devices.length
   const counts=[devices.filter(row=>row.online).length,devices.filter(row=>row.zone).length,events.filter(row=>!row.cleared).length,events.filter(row=>row.status==='待领取').length]
   const entries=site()?events.filter(row=>row.device===site().id):events
-  const useLive=site()?.online
-  canvas.innerHTML=`<div class="watch-head"><div><h1>轨道侵线监测</h1>${total?station():tag('方案视图 · 非实时','amber')}</div><div class="row">${!total?sceneNames.map((name,number)=>button('scene:'+number,name,'',number===scene?'active':'' )).join(''):''}${jump('/ops#agents','终端管理','chip')}</div></div>
-   <div class="meters">${['在线终端','已核定点位','未清空事件','待领取任务'].map((label,index)=>`<a href="${['/ops#agents','/lab#zones','#events','/ops#tasks'][index]}">${icon(['signal','zone','bell','tasks'][index])}<span>${label}</span><strong>${guest()?'—':counts[index]}</strong><small>${index<2&&!guest()?'/ '+total:''}</small></a>`).join('')}</div>
+  const d=site()
+  const zone=d?.zone
+  const active=entries.filter(entry=>!entry.cleared&&entry.zone===zone?.id)
+  const plan=zone&&view==='plan'
+  const useLive=d?.online
+  const switcher=zone?`<div class="segment">${button('mapView:plan','实测平面','',plan?'active':'')}${button('mapView:scene','透视示意','',plan?'':'active')}</div>`:jump('#training','路线演练','play','text')
+  const stale=`<div class="signal-loss">${icon('camera')}<h2>${esc(d?.quality)}</h2><p>${d?.heartbeat?'最近心跳　'+esc(d.heartbeat.slice(0,19).replace('T',' ')):'当前点位尚无现场画面'}</p>${jump('/lab#capture','查看采集状态','arrow')}</div>`
+  canvas.innerHTML=`<div class="watch-head"><div><h1>轨道侵线监测</h1>${total?station()+tag(d.quality,d.quality==='配对通过'?'green':'amber'):tag('方案视图 · 非实时','amber')}</div><div class="row">${!total?sceneNames.map((name,number)=>button('scene:'+number,name,'',number===scene?'active':'' )).join(''):''}${jump('/ops#agents','终端管理','chip')}</div></div>
+   ${guest()?brief():`<div class="meters">${['在线终端','已核定点位','未清空事件','待领取任务'].map((label,index)=>`<a href="${['/ops#agents','/lab#zones','#events','/ops#tasks'][index]}">${icon(['signal','zone','bell','tasks'][index])}<span>${label}</span><strong>${guest()?'—':counts[index]}</strong><small>${index<2&&!guest()?'/ '+total:''}</small></a>`).join('')}</div>`}
    <div class="screen-grid">
-    ${card('股道防护态势',`<div class="model">${trackDrawing()}</div><div class="legend"><span>目标股道</span><span>外围预警区</span><span>边界误差带</span><small>示意图 · 不作测量</small></div>`,jump('#training','路线演练','play','text'),'track')}
-    ${card(useLive?'采集通道':'双光感知图例',useLive?'<div id="pair" class="stack"></div>':reference(),useLive?'<span id="feed-state"></span>':tag('PPT 图例 · 非直播'),'wall')}
-    ${card('事件队列',eventsTable(entries,true),jump('#events','全部事件','arrow','text'),'queue')}
-    ${card('点位核验',`<div class="steps">${['固定机位','时序配对','测点核区','复核留证'].map((step,index)=>`<a href="${['/ops#agents','/lab#capture','/lab#zones','#events'][index]}">${icon(['camera','time','zone','tasks'][index])}<span>${step}</span></a>`).join('')}</div>`,site()?tag(site().zone_id||'待核区'):stationGate(),'readiness')}
+    ${card(plan?'核定防护图':'股道防护态势',`<div class="model">${plan?groundPlan(zone,active):trackDrawing()}</div><div class="legend"><span>核心区</span><span>外围预警区</span><span>边界误差带</span><small>${plan?'地面坐标 · 米':'示意图 · 不作测量'}</small></div>`,switcher,'track')}
+    ${card(d?'现场通道':'双光感知图例',useLive?'<div id="pair" class="stack"></div>':d?stale:reference(),d?'<span id="feed-state">'+tag(d.online?'正在连接':d.quality,'amber')+'</span>':tag('项目图例 · 非直播'),'wall')}
+    ${card('事件队列',eventsTable(entries.slice().sort((a,b)=>Number(a.cleared)-Number(b.cleared)),true),jump('#events','全部事件','arrow','text'),'queue')}
+    ${card('点位核验',pointSteps(d),d?tag(d.zone_id||'待核区'):stationGate(),'readiness')}
    </div>`
   if(useLive)connect()
-  const zone=site()?.zone
-  const active=entries.filter(entry=>!entry.cleared&&entry.zone===zone?.id)
-  if(zone)$('#moving').innerHTML=active.map(entry=>{
+  if(zone&&!plan)$('#moving').innerHTML=active.map(entry=>{
     const depth=Math.max(0,Math.min(1,1-entry.location.y/zone.depth))
     const left=Math.max(35,Math.min(825,430+(entry.location.x/zone.width-.5)*(52+depth*146)))
     return `<g transform="translate(${left} ${126+236*depth})" data-act="event:${entry.id}" style="cursor:pointer"><title>${entry.id}</title><circle r="14" fill="#ff643b" opacity=".4"/><circle r="7" fill="#ff663b" stroke="white"/></g>`
@@ -126,7 +156,7 @@ function live(canvas){
   canvas.innerHTML=heading('双光值守','主点位用于登记观察。可追加一个点位组成四画面；超过 6 秒无新帧时隐藏画面。',station()+extra+stationGate())+
     card('同步取样',`<div class="pair live-pair" id="pair">${pair(null,null)}</div><div id="other" class="pair live-pair" hidden></div><div id="feed-stats">${feedStats(null)}</div>`,'<span id="feed-state">'+tag('未连接')+'</span>')+
     `<div class="heading"><div><h2>接触位置与事件</h2><p>在可见光画面标记脚点或小件底部。未核区、时差超限或缺少热像时转入待复核。</p></div>${gate(role('reviewer','engineer'),button('observe','登记观察','plus','primary'))}</div>`
-  canvas.insertAdjacentHTML('beforeend',card('双路取样时差','<div id="offsets">'+offsetChart([])+'</div>',tag('浏览器时钟 · 非曝光时标')))
+  canvas.insertAdjacentHTML('beforeend',card('双路取样时差','<div id="offsets">'+offsetChart([])+'</div>',tag('浏览器时钟 · 橙色为超限')))
   if($('#second'))$('#second').onchange=()=>{
     $('#other').hidden=!$('#second').value
     $('#other').innerHTML=pair(null,null)
@@ -168,6 +198,7 @@ function training(canvas){
   actions.run=()=>{actions.resetRun();timer=setInterval(()=>{slider.value=Number(slider.value)+1;paint();if(slider.value==='100')clearInterval(timer)},65)}
   slider.oninput=()=>{clearInterval(timer);paint()}
   route.onchange=actions.resetRun
+  route.value=sceneGoals[scene][1]
   state.cleanup=()=>clearInterval(timer)
   paint()
 }

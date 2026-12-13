@@ -74,13 +74,13 @@ export function error(message) {
 }
 export function modal(title,body,submit,caption='保存',wide=false) {
   dialog.className=wide?'wide':''
-  dialog.innerHTML=`<div class="panel-head"><h2>${esc(title)}</h2>${tool('close','关闭','close')}</div><form>${body}<div id="feedback" role="alert"></div>${submit?`<div class="form-actions">${button('close','取消')}<button class="primary">${caption}</button></div>`:''}</form>`
+  dialog.innerHTML=`<div class="panel-head"><h2 id="modal-title">${esc(title)}</h2>${tool('close','关闭','close')}</div><form>${body}<div id="feedback" role="alert"></div>${submit?`<div class="form-actions">${button('close','取消')}<button type="submit" class="primary">${caption}</button></div>`:''}</form>`
   if(!dialog.open)dialog.showModal()
   $('form',dialog).onsubmit=async event=>{
     event.preventDefault()
     if(!submit)return
     const form=event.target
-    const save=$('button.primary',form)
+    const save=$('button[type=submit]',form)
     save.disabled=true
     try{
       const values=Object.fromEntries(new FormData(form))
@@ -93,7 +93,8 @@ export function modal(title,body,submit,caption='保存',wide=false) {
   }
 }
 export async function api(path,body){
-  const response=await fetch('/api/'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Rail-Client':'workbench'},body:JSON.stringify(body)})
+  const response=await fetch('/api/'+path,body===undefined?{signal:AbortSignal.timeout(6000)}:{method:'POST',headers:{'Content-Type':'application/json','X-Rail-Client':'workbench'},body:JSON.stringify(body)})
+    .catch(()=>{throw Error('未能连接本机服务，请检查工作台是否已启动')})
   if(!response.ok){
     const detail=(await response.json().catch(()=>({}))).detail
     const first=Array.isArray(detail)?detail[0]:null
@@ -101,7 +102,7 @@ export async function api(path,body){
     const message=field?'请检查 '+field+' 的格式与数值范围':'请检查必填项、编号格式和数值范围'
     throw Error(typeof detail==='string'?detail:message)
   }
-  return response.json()
+  return response.headers.get('Content-Type')?.includes('application/zip')?response.blob():response.json()
 }
 export async function sync(){
   state.data=await api('state')
@@ -111,16 +112,19 @@ export async function reload(){
   await sync()
   state.render()
 }
+export function download(name,blob){
+  const anchor=document.createElement('a')
+  anchor.download=name
+  anchor.href=URL.createObjectURL(blob)
+  anchor.click()
+  setTimeout(()=>URL.revokeObjectURL(anchor.href),10000)
+}
 export function exportCSV(name,header,rows){
   const content=[header,...rows].map(row=>row.map(value=>{
     const raw=String(value??'')
-    return '"'+(/^[\s]*[=+@-]/.test(raw)?"'":'')+raw.replaceAll('"','""')+'"'
+    return '"'+(typeof value==='string'&&/^\s*[=+@-]/.test(raw)?"'":'')+raw.replaceAll('"','""')+'"'
   }).join(',')).join('\r\n')
-  const anchor=document.createElement('a')
-  anchor.download='轨界哨兵_'+name+'.csv'
-  anchor.href=URL.createObjectURL(new Blob(['\uFEFF',content],{type:'text/csv;charset=utf-8'}))
-  anchor.click()
-  setTimeout(()=>URL.revokeObjectURL(anchor.href),1000)
+  download('轨界哨兵_'+name+'.csv',new Blob(['\uFEFF',content],{type:'text/csv;charset=utf-8'}))
 }
 export function openPhoto(number,caption='项目图例'){
   modal(caption,`<img class="photo" src="${img(number)}" alt="${esc(caption)}"><p>来源：轨界哨兵路演材料 · 仅作方案说明</p>`,null,'',true)

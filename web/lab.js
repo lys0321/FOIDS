@@ -6,59 +6,81 @@ const zoneInputs=[['width','防护宽度 / m'],['depth','防护纵深 / m'],['ea
 const sample=[[.506,.54],[.562,.54],[.625,.94],[.35,.94]]
 function zones(canvas){
   let frame=null
-  let channel='rgb'
+  let channel='rgb',count=7
+  const labels=['A','B','C','D','P','Q','R']
   const device=site()
   const points={rgb:[],ir:[]}
   let drawing=sample.map(point=>point.slice())
   const versions=state.data.zones.filter(entry=>entry.device===device?.id)
-  canvas.innerHTML=heading('股道防护图核定','以独立检核点验证 A–D 地面映射。双路核区后，事件将保留当时的版本。',station()+stationGate())+
+  canvas.innerHTML=heading('股道防护图核定','四角确定地面映射，独立测点检验误差。每次核定生成新版本。',station()+stationGate())+
     `<div class="calibration">
     ${card('控制点编辑器',`<div class="editor" id="editor"></div><div class="editorTools"><div class="row">${button('undo','撤销上点')}${button('clear','重新标点','refresh')}</div><span id="markCount"></span></div>`,'<span id="editorMode"></span>','editor-panel')}
     ${card('核区流程',`<div class="process">${[
         ['01','固定机位与共视检查','确认双路可用，校正镜头畸变。'],
         ['02','四个控制点','左远 A → 右远 B → 右近 C → 左近 D。'],
-        ['03','独立检核点 P','另选一个实测位置检查映射残差。'],
+        ['03','独立检核','按近、中、远顺序标记 P、Q、R，或使用单点 P。'],
         ['04','冻结防护图','记录误差带、时差容限及盲区。']
       ].map(([number,title,note])=>`<div><b>${number}</b><div><h3>${title}</h3><p>${note}</p></div></div>`).join('')}</div>
-      <div class="padded"><div id="zone-buttons" class="row">${device?gate(role('engineer'),button('freeze','获取双路标定帧','camera','primary block')):stationGate()}</div><p id="zone-note">当前为 PPT 示意底图，可练习选点，不可发布。</p></div>`,tag(device?.zone_id||'未核区'),'checklist')}</div>
-    <div class="split-cards below">${card('防护图版本',table(['版本','平面残差 RGB / IR','核定人','操作'],versions.map(entry=>[esc(entry.id),entry.checks.rgb.plane+' / '+entry.checks.ir.plane+' m',esc(entry.author),button('zoneInfo:'+entry.id,'详情','','text')]),'尚无核定版本'))}
+      <div class="padded"><div class="segment point-mode">${button('pointMode:7','近中远三点','','active')}${button('pointMode:5','单点检核')}</div><div id="zone-buttons" class="row">${device?gate(role('engineer'),button('freeze','获取双路标定帧','camera','primary block')):stationGate()}</div><p id="zone-note">当前为 PPT 示意底图，可练习选点，不可发布。</p></div>`,tag(device?.zone_id||'未核区'),'checklist')}</div>
+    <div class="split-cards below">${card('防护图版本',table(['版本','最大平面残差 RGB / IR','核定人','操作'],versions.map(entry=>[esc(entry.id),entry.checks.rgb.plane+' / '+entry.checks.ir.plane+' m',esc(entry.author),button('zoneInfo:'+entry.id,'详情','','text')]),'尚无核定版本'))}
     ${card('现场核验参考',`<div class="ref-strip">${[[19,'双光标定'],[25,'股道掩膜'],[24,'脚点标注']].map(([number,label])=>`<button data-act="photo:${number}"><img src="${img(number)}" alt="">${label}</button>`).join('')}</div>`,tag('项目图例'))}</div>`
   function renderEditor(){
     const list=frame?points[channel]:drawing
-    $('#editorMode').innerHTML=frame?`<div class="row">${button('channel:rgb','RGB · '+points.rgb.length+'/5','',channel==='rgb'?'active':'')}${button('channel:ir','IR · '+points.ir.length+'/5','',channel==='ir'?'active':'')}</div>`:tag('练习区 · 非实测','amber')
-    $('#editor').innerHTML=`<div class="picture">${frame?frameImage(frame,channel):`<img src="${img(14)}" alt="PPT 并行股道示意">`}${marks(list.slice(0,4),list[4])}</div>`
-    $('#markCount').textContent=list.length===5?'本路标点完成':'下一点：'+'ABCDP'[list.length]+'　'+list.length+' / 5'
+    $('#editorMode').innerHTML=frame?`<div class="row">${button('channel:rgb','RGB · '+points.rgb.length+'/'+count,'',channel==='rgb'?'active':'')}${button('channel:ir','IR · '+points.ir.length+'/'+count,'',channel==='ir'?'active':'')}</div>`:tag('练习区 · 非实测','amber')
+    const checks=list.slice(4).map(([x,y],i)=>`<b class="mark check" style="left:${x*100}%;top:${y*100}%">${labels[i+4]}</b>`).join('')
+    $('#editor').innerHTML=`<div class="picture">${frame?frameImage(frame,channel):`<img src="${img(14)}" alt="PPT 并行股道示意">`}${marks(list.slice(0,4))}${checks}</div>`
+    $('#markCount').innerHTML=labels.slice(0,count).map((name,i)=>`<span class="${i<list.length?'done':i===list.length?'next':''}">${name}</span>`).join('')+`<small>${list.length===count?'本路完成':'下一点 '+labels[list.length]}</small>`
     $('#editor .picture').onclick=event=>{
-      if(list.length>=5)return notify('本路标点已完成，可撤销或重新标点')
+      if(list.length>=count)return notify('本路标点已完成，可撤销或重新标点')
       list.push(pointXY(event));renderEditor()
     }
     actions.undo=()=>{list.pop();renderEditor()}
     actions.clear=()=>{list.length=0;renderEditor()}
   }
+  actions.pointMode=number=>{
+    count=Number(number)
+    for(const list of [points.rgb,points.ir,drawing])list.splice(count)
+    all('.point-mode button').forEach(tab=>tab.classList.toggle('active',tab.dataset.act==='pointMode:'+number))
+    renderEditor()
+  }
   actions.channel=next=>{channel=next;renderEditor()}
   actions.freeze=async()=>{
     const value=await api('freeze/'+device.id,{})
     if(!value.rgb||!value.ir)throw Error('请先接入两路有效画面')
-    frame=value
+    frame=value;channel='rgb'
     points.rgb=[];points.ir=[]
     renderEditor()
     $('#zone-note').textContent='已锁定两路画面。时差 '+Math.abs(frame.rgb_ms-frame.ir_ms).toFixed(1)+' ms，15 分钟内提交。'
     $('#zone-buttons').innerHTML=button('publish','检核并保存','check','primary')+button('freeze','重新采样')
   }
   actions.publish=()=>{
-    if(points.rgb.length!==5||points.ir.length!==5)return notify('请在两路画面各标记 A–D 和独立检核点 P')
+    if(points.rgb.length!==count||points.ir.length!==count)return notify('请完成两路 A–D 及独立检核点标记')
+    const coordinates=labels.slice(4,count).map((name,i)=>`<div class="fields">${['east','north'].map((key,j)=>field(key+i,name+(count===7?' · '+['近','中','远'][i]+'端':'')+(j?'纵距 / m':'横距 / m'),'','required step="any"','number')).join('')}</div>`).join('')
     modal('核定矩形地面区域',`<p>以 D 为原点，D→C 为横向、D→A 为纵向。仅适用已校正、共视的平整矩形区域。请按实测值填写。</p>
-      <div class="fields">${zoneInputs.map(([key,label])=>field(key,label,'','required step="any" min="0"','number')).join('')}</div>
+      ${coordinates}<div class="fields">${zoneInputs.filter(([key])=>!['east','north'].includes(key)).map(([key,label])=>field(key,label,'','required step="any" min="0"','number')).join('')}</div>
       <label>盲区及现场检核记录<textarea name="notes" required maxlength="300"></textarea></label>
       <label class="inline"><input type="checkbox" name="confirmed" required>已核实机位、双路畸变校正、共视与检核点</label>`,
-      values=>api('zones/'+device.id,{...values,confirmed:true,rgb:points.rgb.slice(0,4),ir:points.ir.slice(0,4),rgb_check:points.rgb[4],ir_check:points.ir[4],revision:device.version,frame_id:frame.id}),'核定并冻结',true)
+      values=>{
+        const checks=labels.slice(4,count).map((name,i)=>{
+          const point={rgb:points.rgb[i+4],ir:points.ir[i+4],east:values['east'+i],north:values['north'+i]}
+          delete values['east'+i];delete values['north'+i]
+          return point
+        })
+        const [p,...extra_points]=checks
+        return api('zones/'+device.id,{...values,confirmed:true,rgb:points.rgb.slice(0,4),ir:points.ir.slice(0,4),
+          east:p.east,north:p.north,rgb_check:p.rgb,ir_check:p.ir,extra_points,revision:device.version,frame_id:frame.id})
+      },'核定并冻结',true)
   }
   renderEditor()
 }
 actions.zoneInfo=key=>{
   const zone=state.data.zones.find(value=>value.id===key)
-  modal('防护图 · '+key,summary([...zoneInputs.map(([code,label])=>[label,zone[code]]),['核定时间',date(zone.created)],['RGB 横向残差',zone.checks.rgb.lateral+' m'],['IR 横向残差',zone.checks.ir.lateral+' m']])+`<p>${esc(zone.notes)}</p>`+
-    table(['点位','RGB 归一化坐标','IR 归一化坐标'],[0,1,2,3,4].map(index=>['ABCDP'[index],...['rgb','ir'].map(channel=>(index===4?zone[channel+'_check']:zone[channel][index]).map(value=>value.toFixed(4)).join(', '))])))
+  const points=[{east:zone.east,north:zone.north,rgb:zone.rgb_check,ir:zone.ir_check},...(zone.extra_points||[])]
+  const report=table(['检核点','实测横距 / 纵距','RGB 平面残差','IR 平面残差'],points.map((p,i)=>[
+    'PQR'[i],p.east+' / '+p.north+' m',...['rgb','ir'].map(ch=>(zone.checks[ch].points?.[i]||zone.checks[ch]).plane+' m')
+  ]))
+  modal('防护图 · '+key,report+summary([...zoneInputs.filter(([k])=>!['east','north'].includes(k)).map(([code,label])=>[label,zone[code]]),['核定时间',date(zone.created)],['RGB 最大横向残差',zone.checks.rgb.lateral+' m'],['IR 最大横向残差',zone.checks.ir.lateral+' m']])+`<p>${esc(zone.notes)}</p>`+
+    table(['点位','RGB 归一化坐标','IR 归一化坐标'],Array.from({length:points.length+4},(_,index)=>['ABCDPQR'[index],...['rgb','ir'].map(channel=>(index>=4?points[index-4][channel]:zone[channel][index]).map(value=>value.toFixed(4)).join(', '))])),null,'',true)
 }
 let algorithmTab='registry'
 function algorithms(canvas){

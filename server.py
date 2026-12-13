@@ -1,6 +1,9 @@
 from contextlib import contextmanager
 from datetime import datetime
 import hashlib
+import base64
+import io
+import zipfile
 import json
 import os
 from pathlib import Path
@@ -19,6 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ConfigDict
 import research
+from launcher import STOP, VERSION
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import uvicorn
 
@@ -35,6 +39,7 @@ OBSERVATIONS = {}
 BASELINES = {}
 ARMED = {}
 LOCK = Lock()
+STARTED = time.monotonic()
 
 
 @contextmanager
@@ -58,7 +63,7 @@ def initialize():
         connection.execute('''CREATE TABLE IF NOT EXISTS audit (
             id INTEGER PRIMARY KEY, timestamp TEXT, actor TEXT, action TEXT, detail TEXT)''')
         connection.execute('CREATE TABLE IF NOT EXISTS disabled (name TEXT PRIMARY KEY)')
-        for table in ('devices', 'zones', 'events', 'trials', 'algorithms', 'config'):
+        for table in ('devices', 'zones', 'events', 'trials', 'algorithms', 'config', 'batches'):
             connection.execute(f'CREATE TABLE IF NOT EXISTS {table} (id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
         connection.execute('''CREATE TABLE IF NOT EXISTS evidence (
             event TEXT, seq INTEGER, frame TEXT NOT NULL, PRIMARY KEY(event,seq))''')
@@ -171,6 +176,18 @@ def home():
     return FileResponse(BASE / 'web' / 'index.html', headers={'Cache-Control': 'no-store'})
 
 
+@app.get('/api/health')
+def health():
+    with database() as connection:
+        connection.execute('SELECT 1 FROM config LIMIT 1').fetchone()
+    return health_info()
+
+
+def health_info():
+    return {'service': 'rail-sentinel', 'version': VERSION,
+            'uptime': int(time.monotonic() - STARTED)}
+
+
 @app.post('/api/setup')
 def setup(account: Account, response: Response):
     with database(True) as connection:
@@ -239,7 +256,15 @@ class Algorithm(Input):
     edit: bool = False
 
 
+class Checkpoint(Input):
+    rgb: tuple[float, float]
+    ir: tuple[float, float]
+    east: float
+    north: float
+
+
 class Zone(Input):
+    extra_points: list[Checkpoint] = Field(default_factory=list, max_length=2)
     rgb: list[tuple[float, float]] = Field(min_length=4, max_length=4)
     ir: list[tuple[float, float]] = Field(min_length=4, max_length=4)
     rgb_check: tuple[float, float]
@@ -260,6 +285,7 @@ class Zone(Input):
 
 
 class Packet(Input):
+    clock: Literal['浏览器呈现', '浏览器取样'] = '浏览器取样'
     rgb: str = Field(default='', max_length=2400000)
     ir: str = Field(default='', max_length=2400000)
     rgb_ms: float = Field(ge=0)
@@ -284,6 +310,7 @@ class Action(Input):
 
 
 class Truth(Input):
+    batch: int = 1
     truth: Literal['侵限', '未侵限', '不可判']
     seconds: float = Field(ge=0, le=86400)
     reference: str = Field(min_length=1, max_length=200)
@@ -292,35 +319,56 @@ class Truth(Input):
 
 
 class Score(Input):
+    release: float | None = Field(default=None, ge=-86400000, le=86400000)
+    truncated: bool = False
+    repeats: int = Field(default=0, ge=0, le=100000)
     delay: float | None = Field(default=None, ge=0, le=60000)
     false: int = Field(ge=0, le=100000)
 
 
 def live_status(device):
     queue = LIVE.get(device['id'])
-    return bool(device['enabled'] and queue and time.time() - queue[-1]['received'] < 6)
+    return bool(device['enabled'] and queue and 0 <= time.time() - queue[-1]['received'] < 6)
+
+
+def telemetry(device):
+    key = device['id']
+    online = live_status(device)
+    queue = list(LIVE[key]) if online else []
+    zone = device['zone']
+    offsets = [abs(s['ir_ms'] - s['rgb_ms']) if s['rgb'] and s['ir'] else None for s in queue]
+    latest = offsets[-1] if offsets else None
+    last = queue[-1] if online else None
+    condition = ('已停用' if not device['enabled'] else
+                 ('已断流' if device.get('heartbeat') else '等待采集') if not online else
+                 '缺少热像' if not last['ir'] else '缺少可见光' if not last['rgb'] else
+                 '待核区' if not zone else '时差超限' if latest > zone['sync'] else '配对通过')
+    return dict(online=online, armed=online and key in ARMED, baseline=online and key in BASELINES,
+                quality=condition, offset=latest, samples=offsets, clock=last['clock'] if last else None,
+                passed=sum(v is not None and v <= zone['sync'] for v in offsets) if zone else None,
+                age=round(time.time() - last['received'], 1) if last else None)
 
 
 @app.get('/api/state')
 def state(request: Request):
-    with database() as connection:
+    with LOCK, database() as connection:
         user = current(connection, request)
         admin = user['role'] == 'admin'
         logged = user['role'] != 'guest'
+        batches = rows(connection, 'batches') if logged else []
         samples = {row['id']: row for row in rows(connection, 'trials')} if logged else {}
         plan = [{**trial, **samples.get(trial['id'], {})} for trial in research.PLAN]
         devices = rows(connection, 'devices') if logged else []
         zones = rows(connection, 'zones') if logged else []
         for device in devices:
-            device['online'] = live_status(device)
-            device['armed'] = device['id'] in ARMED
-            device['baseline'] = device['id'] in BASELINES
             device['zone'] = next((zone for zone in zones if zone['id'] == device.get('zone_id')), None)
+            device.update(telemetry(device))
         data = {'user': user, 'setup': not connection.execute('SELECT 1 FROM users').fetchone(),
+                'batch': len(batches) + 1, 'history': [{k: v for k, v in b.items() if k != 'trials'} for b in batches],
                 'devices': devices, 'events': rows(connection, 'events') if logged else [],
                 'algorithms': rows(connection, 'algorithms'), 'engines': research.ENGINES, 'zones': zones,
                 'default': find(connection, 'config', 'default', False) or {'algorithm': 'contrast', 'weight': .5},
-                'trials': plan, 'metrics': research.summarize(plan), 'time': stamp()}
+                'trials': plan, 'metrics': research.summarize(plan), 'time': stamp(), 'service': health_info()}
         data['recordings'] = [dict(row) for row in connection.execute(
             '''SELECT id,device,source,channel,started,ended,actor,length(body) AS bytes
                FROM recordings ORDER BY started DESC''')] if logged else []
@@ -328,7 +376,8 @@ def state(request: Request):
             data['users'] = [dict(row) for row in connection.execute(
                 'SELECT name,role,name NOT IN (SELECT name FROM disabled) AS enabled FROM users ORDER BY rowid')]
             data['audit'] = [dict(row) for row in connection.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 500')]
-            data['storage'] = {'free': shutil.disk_usage(BASE).free, 'db': DB.stat().st_size}
+            space = shutil.disk_usage(DB.parent)
+            data['storage'] = {'free': space.free, 'total': space.total, 'db': DB.stat().st_size}
         return data
 
 
@@ -446,7 +495,7 @@ def publish(key: str, zone: Zone, request: Request):
         actor = current(connection, request, TECH)
         device = find(connection, 'devices', key)
         frame = FROZEN.get(key)
-        if not frame or frame['id'] != zone.frame_id or time.time() - frame['received'] > 900:
+        if not live_status(device) or not frame or frame['id'] != zone.frame_id or time.time() - frame['received'] > 900:
             raise HTTPException(409, '标定帧已过期，请重新采样')
         if not frame['ir'] or not frame['rgb'] or abs(frame['rgb_ms'] - frame['ir_ms']) > zone.sync:
             raise HTTPException(409, '两路图像不齐或时差超限')
@@ -455,6 +504,8 @@ def publish(key: str, zone: Zone, request: Request):
         device['version'] += 1
         device['zone_id'] = f"{key}-V{device['version']:02}"
         save(connection, 'zones', {**data, 'id': device['zone_id'], 'device': key, 'checks': checks,
+                                   'clock': frame['clock'], 'offset': abs(frame['ir_ms'] - frame['rgb_ms']),
+                                   'sizes': frame['sizes'],
                                    'created': stamp(), 'author': actor['name'], 'source': frame['source']})
         save(connection, 'devices', device)
         audit(connection, actor['name'], '核定防护图', device['zone_id'])
@@ -526,18 +577,24 @@ def capture(key: str, packet: Packet, request: Request):
         raise HTTPException(400, '请接入至少一个通道')
     with database() as connection:
         current(connection, request, TECH)
-    for value in (packet.rgb, packet.ir):
-        research.decode(value)
+    sizes = {}
+    for channel in ('rgb', 'ir'):
+        image = research.decode(getattr(packet, channel))
+        if image is not None:
+            sizes[channel] = list(image.shape[:2])
     with LOCK, database(True) as connection:
         current(connection, request, TECH)
         device = find(connection, 'devices', key)
         if not device['enabled']:
             raise HTTPException(409, '终端已停用')
-        frame = {**packet.model_dump(), 'id': secrets.token_hex(8), 'received': time.time()}
+        frame = {**packet.model_dump(), 'id': secrets.token_hex(8), 'received': time.time(), 'sizes': sizes}
         queue = LIVE.setdefault(key, deque(maxlen=16))
-        if device.get('zone_id') and find(connection, 'zones', device['zone_id'])['source'] != frame['source']:
+        zone = find(connection, 'zones', device.get('zone_id'), False)
+        if zone and (zone['source'] != frame['source'] or any(
+                size != zone.get('sizes', {}).get(channel, size) for channel, size in sizes.items())):
             raise HTTPException(409, '采集通道与核区版本不符，需在运维端停用再启用并复标')
-        if queue and (queue[-1]['source'] != frame['source'] or time.time() - queue[-1]['received'] >= 6):
+        if queue and (queue[-1]['source'] != frame['source'] or not live_status(device)
+                      or any(queue[-1]['sizes'].get(ch, size) != size for ch, size in sizes.items())):
             queue.clear()
             FROZEN.pop(key, None)
             BASELINES.pop(key, None)
@@ -553,7 +610,8 @@ def capture(key: str, packet: Packet, request: Request):
                 event['count'] += 1
                 save(connection, 'events', event)
         update_detection(connection, device, frame)
-    return {'ok': True}
+        device['zone'] = zone
+        return {'ok': True, 'status': {**telemetry(device), 'zone_id': device.get('zone_id')}}
 
 
 @app.get('/api/live/{key}')
@@ -647,6 +705,42 @@ def evidence(key: str, seq: int, request: Request):
         return json.loads(row[0])
 
 
+@app.post('/api/package/{key}')
+def export_package(key: str, request: Request):
+    with database() as connection:
+        actor = current(connection, request, DUTY + TECH)
+        entry = find(connection, 'events', key)
+        zone = find(connection, 'zones', entry['zone']) if entry['zone'] else None
+        frames = connection.execute('SELECT seq,frame FROM evidence WHERE event=? ORDER BY seq', (key,)).fetchall()
+        if [r['seq'] for r in frames] != list(range(entry['count'])):
+            raise HTTPException(409, '取样序列不完整，请检查本地记录')
+    dest = io.BytesIO()
+    digests, index = [], []
+    with zipfile.ZipFile(dest, 'w') as package:
+        def add(name, data):
+            package.writestr(name, data)
+            digests.append(hashlib.sha256(data).hexdigest() + '  ' + name)
+
+        for seq, value in frames:
+            frame = json.loads(value)
+            files = {}
+            for channel in ('rgb', 'ir'):
+                image = frame.pop(channel)
+                if image:
+                    files[channel] = f'frames/{seq:03}-{channel}.jpg'
+                    add(files[channel], base64.b64decode(image, validate=True))
+            index.append(dict(frame, files=files, seq=seq, anchor=seq == entry['anchor']))
+        manifest = dict(version=VERSION, exported=stamp(), actor=actor['name'], event=entry,
+                        zone=zone, frames=index, note='取样帧快照。连续录像另行导出。')
+        add('manifest.json', json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8'))
+        package.writestr('SHA256SUMS', '\n'.join(digests) + '\n')
+    with database(True) as connection:
+        current(connection, request, DUTY + TECH)
+        audit(connection, actor['name'], '导出事件证据', f"{key} · {len(frames)} 组")
+    return Response(dest.getvalue(), media_type='application/zip',
+                    headers={'Content-Disposition': f'attachment; filename="{key}.zip"'})
+
+
 @app.post('/api/actions/{key}')
 def transition(key: str, change: Action, request: Request):
     with LOCK, database(True) as connection:
@@ -729,35 +823,76 @@ def video(clip_id: str, channel: Literal['rgb', 'ir'], request: Request):
         return Response(row[0], media_type='video/webm')
 
 
+def require_batch(connection, number):
+    if connection.execute('SELECT COUNT(*) FROM batches').fetchone()[0] + 1 != number:
+        raise HTTPException(409, '批次已切换，请刷新后核对')
+
+
+@app.post('/api/batches/{number}')
+def archive_batch(number: int, request: Request, count: int):
+    with database(True) as connection:
+        actor = current(connection, request, ADMIN)
+        require_batch(connection, number)
+        records = rows(connection, 'trials')
+        if not records or len(records) != count or any(
+                not t.get('scores') and t['truth'] != '不可判' for t in records):
+            raise HTTPException(409, '请刷新并完成所有已冻结试次的三路计分，再封存批次')
+        save(connection, 'batches', {'id': str(number), 'count': count, 'trials': records,
+                                     'archived': stamp(), 'author': actor['name']})
+        connection.execute('DELETE FROM trials')
+        audit(connection, actor['name'], '封存试验批次', f'第 {number} 批 · {count} 次')
+    return {'batch': number + 1}
+
+
+@app.get('/api/batches/{number}')
+def batch_results(number: int, request: Request):
+    with database() as connection:
+        current(connection, request, ALL)
+        batch = find(connection, 'batches', str(number))
+    samples = {row['id']: row for row in batch['trials']}
+    plan = [{**trial, **samples.get(trial['id'], {})} for trial in research.PLAN]
+    return {'batch': number, 'trials': plan, 'metrics': research.summarize(plan)}
+
+
 @app.post('/api/truth/{key}')
 def truth(key: str, data: Truth, request: Request):
     with database(True) as connection:
         actor = current(connection, request, TECH)
+        require_batch(connection, data.batch)
         device = find(connection, 'devices', data.device)
         if key not in [trial['id'] for trial in research.PLAN] or find(connection, 'trials', key, False):
             raise HTTPException(409, '该试次不存在或已冻结')
         if not device.get('zone_id'):
             raise HTTPException(409, '先核定该点位的防护图')
+        batch = rows(connection, 'trials')
+        if any(t['zone'] != device['zone_id'] or t['window'] != data.window for t in batch):
+            raise HTTPException(409, '本批次已锁定点位、防护图与匹配时间窗，不能混入其他条件')
         entry = {**data.model_dump(), 'id': key, 'zone': device['zone_id'], 'author': actor['name'], 'created': stamp()}
         save(connection, 'trials', entry)
-        audit(connection, actor['name'], '冻结试次真值', key)
+        audit(connection, actor['name'], '冻结试次真值', f'第 {data.batch} 批 · {key}')
     return {'ok': True}
 
 
 @app.post('/api/scores/{key}')
-def scores(key: str, values: dict[str, Score], request: Request):
+def scores(key: str, values: dict[str, Score], request: Request, batch: int = 1):
     with database(True) as connection:
         actor = current(connection, request, TECH)
+        require_batch(connection, batch)
         entry = find(connection, 'trials', key)
         if entry.get('scores') or entry['truth'] == '不可判' or set(values) != set(research.MODES):
             raise HTTPException(409, '不可计分或缺少同场对照方法')
         if any(score.delay is not None and (entry['truth'] != '侵限' or score.delay > entry['window'])
                for score in values.values()):
             raise HTTPException(400, '仅在侵限且匹配时间窗内填写首告时延')
+        if any((s.release is not None and s.truncated) or
+               (s.delay is None and (s.release is not None or s.truncated or s.repeats))
+               for s in values.values()):
+            raise HTTPException(400, '仅命中项可登记解除偏差、截断或重复起报。截断时请留空解除偏差')
         entry['scores'] = {mode: score.model_dump() for mode, score in values.items()}
+        entry['scored_at'] = stamp()
         entry['scorer'] = actor['name']
         save(connection, 'trials', entry)
-        audit(connection, actor['name'], '登记三路对照', key)
+        audit(connection, actor['name'], '登记三路对照', f'第 {batch} 批 · {key}')
     return {'ok': True}
 
 
@@ -769,4 +904,19 @@ if __name__ == '__main__':
     port = int(os.environ.get('RAIL_PORT', 8765))
     if '--open' in sys.argv:
         Timer(1.2, webbrowser.open, args=(f'http://127.0.0.1:{port}/',)).start()
-    uvicorn.run(app, host='127.0.0.1', port=port, access_log=False)
+    if '--background' in sys.argv:
+        from threading import Thread
+        server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=port, access_log=False))
+        STOP.unlink(missing_ok=True)
+
+        def wait_for_stop():
+            while not server.should_exit:
+                if STOP.exists():
+                    server.should_exit = True
+                    return
+                time.sleep(.35)
+
+        Thread(target=wait_for_stop, daemon=True).start()
+        server.run()
+    else:
+        uvicorn.run(app, host='127.0.0.1', port=port, access_log=False)
